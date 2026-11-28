@@ -604,7 +604,7 @@ dependencies = [
 
 [[package]]
 name = "melinoe"
-version = "0.10.0"
+version = "0.10.2"
 
 [[package]]
 name = "melinoe-atlas-device-contract"
