@@ -8,45 +8,9 @@ publish = false
 
 [dependencies]
 melinoe = { path = "../.." }
-hephaestus-core = { path = "../../../hephaestus/crates/hephaestus-core" }
-hephaestus-wgpu = { path = "../../../hephaestus/crates/hephaestus-wgpu" }
+hephaestus-core = { version = "0.32", git = "https://github.com/ryancinsight/hephaestus.git" }
+hephaestus-wgpu = { version = "0.32", git = "https://github.com/ryancinsight/hephaestus.git" }
 
-# The device contract shares registry Aequitas and Eunomia with its providers.
-# The remaining Atlas source overrides keep the device and array checkouts aligned.
-[patch."https://github.com/ryancinsight/hermes"]
-hermes-simd = { path = "../../../hermes/crates/hermes-simd" }
-
-[patch."https://github.com/ryancinsight/hermes.git"]
-hermes-simd = { path = "../../../hermes/crates/hermes-simd" }
-
-[patch."https://github.com/ryancinsight/leto"]
-leto = { path = "../../../leto/crates/leto" }
-leto-ops = { path = "../../../leto/crates/leto-ops" }
-
-[patch."https://github.com/ryancinsight/leto.git"]
-leto = { path = "../../../leto/crates/leto" }
-leto-ops = { path = "../../../leto/crates/leto-ops" }
-
-[patch."https://github.com/ryancinsight/melinoe"]
+# Use the implementation under test for the memory stack's transitive dependency.
+[patch.crates-io]
 melinoe = { path = "../.." }
-
-[patch."https://github.com/ryancinsight/melinoe.git"]
-melinoe = { path = "../.." }
-
-[patch."https://github.com/ryancinsight/Mnemosyne"]
-mnemosyne-memory = { path = "../../../mnemosyne/crates/mnemosyne" }
-
-[patch."https://github.com/ryancinsight/Mnemosyne.git"]
-mnemosyne-memory = { path = "../../../mnemosyne/crates/mnemosyne" }
-
-[patch."https://github.com/ryancinsight/Moirai"]
-moirai-sync = { path = "../../../moirai/moirai-sync" }
-
-[patch."https://github.com/ryancinsight/Moirai.git"]
-moirai-sync = { path = "../../../moirai/moirai-sync" }
-
-[patch."https://github.com/ryancinsight/themis"]
-themis-topology = { path = "../../../themis" }
-
-[patch."https://github.com/ryancinsight/themis.git"]
-themis-topology = { path = "../../../themis" }
