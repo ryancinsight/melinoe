@@ -1,5 +1,8 @@
 # Checklist — melinoe
 
+[Atlas v1 dependency backlog and release checklist](docs/atlas-v1-handoffs.md)
+
+
 ## Stable release checklist
 
 Basis `97a3e32fd910`, representative manifest `melinoe 0.10.0`. Target 1.0.0. [Backlog item](backlog.md#melinoe-stable-qualification).

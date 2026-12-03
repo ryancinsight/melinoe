@@ -1,5 +1,7 @@
 # Backlog — melinoe
 
+[Atlas v1 dependency backlog and release checklist](docs/atlas-v1-handoffs.md)
+
 <a id="melinoe-stable-qualification"></a>
 ## MELINOE-STABLE-QUALIFICATION — melinoe stable-release qualification [patch] — todo
 - priority: verification; milestone: M-branded-collections; basis: `97a3e32fd910`.
