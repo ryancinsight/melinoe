@@ -58,3 +58,6 @@ pub use scoped::{
     partition_read_map, partition_read_map_available, partition_read_map_with,
     register_parallel_executor, scope_exclusive, Executor, ParallelExecutor, PartitionPlan,
 };
+
+#[cfg(feature = "std")]
+pub(crate) use scoped::drive_partitions;

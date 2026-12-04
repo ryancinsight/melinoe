@@ -1,5 +1,50 @@
 # Gap Audit — melinoe
 
+## Indexed deque partitions
+
+Both map methods and both for-each methods share the existing partition
+driver. A contiguous deque delegates to the existing slice path. A wrapped
+deque gives the driver a fixed-size plan and derives the physical shard for
+each requested index. The previous plan allocated one descriptor per
+physical shard. Descriptor storage is now constant in the number of shards.
+The scheduler's bookkeeping and the map result vector have their own costs.
+
+If the logical chunk size is C and the first physical slice has F elements,
+the front occupies ceil(F/C) physical shards. An interior splice at a
+nonmultiple of C adds one physical shard. Front indices keep their logical
+index. Back indices subtract one exactly when the extra shard exists.
+Intersecting each logical interval with its selected physical slice preserves
+the original order, covers each element once, and makes distinct mutable
+shards disjoint. The range test exhausts all pairs of physical lengths
+through 8 against explicit interval intersections, and checks the tail of
+a split plan at the maximum representable length. Wrapped public tests check
+the actual slices, callbacks and mutations.
+
+The [allocation regression](tests/deque_partition_allocation.rs) counts
+calls after constructing an existing three-element deque. The old public
+read and write for-each paths each allocated once. Both optimized paths
+perform zero allocations and preserve the callback sum and mutated values.
+
+Measured on an Apple M4 Max with Rust 1.97.0. The same [Criterion benchmark](benches/branded_deque.rs)
+was run on both trees with the release profile and the deque allocated
+outside the timed loop. The wrapped case has 4,096 elements, splits a
+logical shard at the splice and uses the default scoped-thread executor.
+The small and large contiguous cases use one shard. Each cell is Criterion's
+point estimate per call from 30 samples. The second comparison reversed the
+run order. These results describe this host and executor configuration.
+Repeat with the downstream executor before attributing a throughput gain to
+a pooled deployment.
+
+| Benchmark | Baseline 1 | Candidate 1 | Baseline 2 | Candidate 2 |
+| --- | ---: | ---: | ---: | ---: |
+| `small_single_shard` | 21.373 ns | 2.5658 ns | 21.638 ns | 2.5981 ns |
+| `contiguous_one_shard` | 280.81 ns | 255.19 ns | 276.93 ns | 257.88 ns |
+| `wrapped_split_shard` | 47.259 µs | 44.082 µs | 45.899 µs | 43.615 µs |
+
+Replay with `cargo bench --locked --bench branded_deque -- _shard --warm-up-time 0.6 --measurement-time 1.5 --sample-size 30`.
+The baseline is [aa54fb9d](https://github.com/ryancinsight/melinoe/tree/aa54fb9d198581b84a0b778c7447a0f44de7ccde)
+with the same bench file and development dependency lock.
+
 ## Incremental release baseline
 
 Reviewed [melinoe 0.10.0](Cargo.toml) at [97a3e32fd910](https://github.com/ryancinsight/melinoe/tree/97a3e32fd9107dd8a347f4aa0a0859aae79621a7). The exact version appears in the [registry](https://crates.io/crates/melinoe/0.10.0).
