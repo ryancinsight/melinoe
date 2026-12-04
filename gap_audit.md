@@ -32,8 +32,7 @@ logical shard at the splice and uses the default scoped-thread executor.
 The small and large contiguous cases use one shard. Each cell is Criterion's
 point estimate per call from 30 samples. The second comparison reversed the
 run order. These results describe this host and executor configuration.
-Repeat with the downstream executor before attributing a throughput gain to
-a pooled deployment.
+The pooled case below uses the same wrapped inputs.
 
 | Benchmark | Baseline 1 | Candidate 1 | Baseline 2 | Candidate 2 |
 | --- | ---: | ---: | ---: | ---: |
@@ -44,6 +43,27 @@ a pooled deployment.
 Replay with `cargo bench --locked --bench branded_deque -- _shard --warm-up-time 0.6 --measurement-time 1.5 --sample-size 30`.
 The baseline is [aa54fb9d](https://github.com/ryancinsight/melinoe/tree/aa54fb9d198581b84a0b778c7447a0f44de7ccde)
 with the same bench file and development dependency lock.
+
+### Moirai executor integration
+
+A standalone release-mode consumer used registry `moirai-executor 0.12.0`
+and `melinoe = "=0.10.2"` without local patches. A second run substituted
+the optimized Melinoe source. The lockfiles differ only in Melinoe’s
+source and checksum. Both clients initialized Moirai's real shared executor
+and confirmed at least one partition ran on a worker. A wrapped 4,096-value
+deque with slices of 2,048 and a chunk size of 1,023 produced six ordered
+shards. Each shard's start, length, sum and subsequent indexed mutation
+matched the independent contiguous sequence.
+
+After warmup, 16 calls per revision each measured 198 → 6 bytes requested
+by the caller thread (two allocations → one). The 192-byte difference
+equals six 32-byte descriptors on this host. This measurement covers the
+calling thread. It excludes allocations performed by pool workers.
+Across two alternating runs per revision, the medians of eight samples
+were 4.20 and 4.15 µs for the registry build and 4.21 and 4.12 µs for the
+candidate. Each sample is itself the median of sixteen timings of 128
+calls. Latency overlapped under the pool. The measured improvement on
+this path is lower allocation cost.
 
 ## Incremental release baseline
 

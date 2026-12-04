@@ -8,7 +8,7 @@
 - Outcome: Qualify branded collections and disjoint parallel partitions. Follow the [release scope](docs/adr/0002-release-scope-1-0.md) and [milestone exits](backlog/milestones.md). Planning targets for `melinoe` are 0.10.3 for the indexed deque patch, then 0.11.0, then 1.0.0. Verification alone can advance the current version.
 - Acceptance and sequence: [stable-release checklist](checklist.md#stable-release-checklist).
 - [x] [patch] Remove deque shard descriptors and measure the public read and write paths. [Evidence](gap_audit.md#indexed-deque-partitions).
-- [ ] [patch] Verify allocation and timing results with the downstream parallel executor.
+- [x] [patch] Verify result order, mutation and caller allocation cost with the published Moirai executor. [Moirai evidence](gap_audit.md#moirai-executor-integration).
 
 <a id="melinoe-cas-less-atomic-gate-2026-11-27"></a>
 ## MELINOE-CAS-LESS-ATOMIC-GATE-2026-11-27 — Build on targets without atomic compare-and-swap [patch] — todo

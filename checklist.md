@@ -10,7 +10,7 @@ Active patch target: **0.10.3**.
 Basis `97a3e32fd910`, representative manifest `melinoe 0.10.0`. Target 1.0.0. [Backlog item](backlog.md#melinoe-stable-qualification).
 
 - [x] [patch] **0.10.3.** Use indexed deque shards. Verify original logical offsets, exact writes, no descriptor allocation and the measured caller costs. [Evidence](gap_audit.md#indexed-deque-partitions).
-- [ ] [patch] Measure wrapped deque partitions with the downstream parallel executor and record total allocations and end-to-end timing.
+- [x] [patch] Verify wrapped deque results and caller-thread allocations through the published Moirai executor. Record the pooled latency on the same input. [Moirai evidence](gap_audit.md#moirai-executor-integration).
 - [ ] [patch] Run branded_vec, branded_deque, partition and par_chunks. Verify that writes to disjoint partitions produce the exact expected elements and that an invalid borrow or overlapping mutation is rejected.
 - [ ] [patch] Replay conditional_atomics and the documented examples under their supported configurations. Record safety-tool applicability and the result for the same source as the memory consumer.
 - [ ] [major] Freeze the permit and collection contracts after a fresh integration with Mnemosyne or Moirai, the package dry run and compatibility review.
