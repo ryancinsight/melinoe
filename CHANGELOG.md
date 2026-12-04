@@ -6,6 +6,10 @@ All notable changes to `melinoe` are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- [patch] Derive branded deque shards on demand. Reuse the slice driver for contiguous queues and remove per-shard descriptor storage from wrapped queues. Preserve shard order and logical offsets.
+
 ## [0.10.2] — 2026-11-28
 
 ### Fixed

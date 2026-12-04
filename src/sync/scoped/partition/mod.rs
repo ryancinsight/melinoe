@@ -16,3 +16,5 @@ pub use read_map::{
     partition_read_for_each, partition_read_for_each_available, partition_read_for_each_with,
     partition_read_map, partition_read_map_available, partition_read_map_with,
 };
+
+pub(crate) use driver_core::drive as drive_partitions;

@@ -99,12 +99,41 @@ fn branded_partition_sum(c: &mut Criterion) {
 }
 
 #[cfg(feature = "std")]
+fn partition_existing_queue(c: &mut Criterion) {
+    brand_scope(|token| {
+        let tiny = [7_u64, 11, 19].into_iter().collect::<BrandedVecDeque<_>>();
+        let contiguous = (0_u64..4096).collect::<BrandedVecDeque<_>>();
+        let wrapped = BrandedVecDeque::from(wrapped_values());
+        assert!(!wrapped.as_slices(&token).1.is_empty());
+
+        for (name, queue, plan) in [
+            ("small_single_shard", &tiny, PartitionPlan::parts(1)),
+            ("contiguous_one_shard", &contiguous, PartitionPlan::parts(1)),
+            (
+                "wrapped_split_shard",
+                &wrapped,
+                PartitionPlan::chunk_size(1023),
+            ),
+        ] {
+            c.bench_function(name, |b| {
+                b.iter(|| {
+                    queue.partition_for_each_with(&token, plan, |start, shard| {
+                        black_box((start, shard.iter().copied().sum::<u64>()));
+                    });
+                });
+            });
+        }
+    });
+}
+
+#[cfg(feature = "std")]
 criterion_group!(
     benches,
     branded_contiguous_slice_sum,
     branded_wrapped_slice_sum,
     branded_partition_fill,
-    branded_partition_sum
+    branded_partition_sum,
+    partition_existing_queue
 );
 #[cfg(not(feature = "std"))]
 criterion_group!(

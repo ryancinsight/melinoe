@@ -57,3 +57,5 @@ where
         }
     })
 }
+
+pub(crate) use partition::drive_partitions;

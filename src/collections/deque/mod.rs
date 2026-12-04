@@ -44,6 +44,8 @@
 pub mod iter;
 pub mod ops;
 pub mod partition;
+#[cfg(feature = "std")]
+mod shard_plan;
 pub mod vec_deque;
 pub mod views;
 

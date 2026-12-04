@@ -145,7 +145,7 @@ where
 /// Re-raises (via [`resume_unwind`](std::panic::resume_unwind)) the first panic
 /// observed from any `run` invocation, after dropping every successfully
 /// produced result so nothing leaks.
-pub(super) fn drive<R, Run>(num_chunks: usize, run: Run) -> Vec<R>
+pub(crate) fn drive<R, Run>(num_chunks: usize, run: Run) -> Vec<R>
 where
     R: Send,
     Run: Fn(usize) -> R + Sync,
