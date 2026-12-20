@@ -99,17 +99,24 @@ impl<'brand, T> BrandedVecDeque<'brand, T> {
     }
 
     /// Consume the branded queue and return the owned values.
+    ///
+    /// Does not allocate: runs in `O(1)` when contiguous at `head == 0`, and
+    /// performs an `O(n)` in-place linearization when `head > 0` or wrapped.
     #[inline]
     #[must_use]
     pub fn into_vec_deque(self) -> VecDeque<T> {
-        // SAFETY: the reverse conversion of `From<VecDeque<T>>` above is
-        // layout-preserving through the transparent `MelinoeCell` chain.
-        // `ManuallyDrop` prevents the branded deque from being dropped, and
-        // `ptr::read` transfers its allocation and metadata to the returned
-        // owner exactly once.
-        unsafe {
-            let cells = core::mem::ManuallyDrop::new(self.cells);
-            core::ptr::read(core::ptr::addr_of!(*cells).cast::<VecDeque<T>>())
-        }
+        let cells = alloc::vec::Vec::from(self.cells);
+        // SAFETY: `MelinoeCell<'brand, T>` is `#[repr(transparent)]` over
+        // `UnsafeCell<T>`, so element size, alignment, and validity match `T`.
+        // `ManuallyDrop` transfers the `Vec` allocation once through
+        // `Vec::from_raw_parts` without assuming `VecDeque` layout equality.
+        let values = unsafe {
+            let mut cells = core::mem::ManuallyDrop::new(cells);
+            let len = cells.len();
+            let cap = cells.capacity();
+            let ptr = cells.as_mut_ptr().cast::<T>();
+            alloc::vec::Vec::from_raw_parts(ptr, len, cap)
+        };
+        VecDeque::from(values)
     }
 }

@@ -169,10 +169,26 @@ impl<'a, 'brand, T> WriterShard<'a, 'brand, T> {
         ParChunks::new(self.cells, chunk_size)
     }
 
-    /// Borrow the underlying cells immutably (e.g. for token-mediated reads).
+    /// Borrow the underlying cells exclusively (for token-mediated access).
+    ///
+    /// Requiring `&mut self` excludes all permit-free shared views
+    /// (`as_slice`, `get`, `iter`), preventing a token write from aliasing a
+    /// live `&T` handed out by the shard.
+    ///
+    /// ```compile_fail
+    /// use melinoe::{brand_scope, region::WriterShard, MelinoeCell};
+    ///
+    /// brand_scope(|mut token| {
+    ///     let mut cells = [MelinoeCell::new(1_u32)];
+    ///     let mut shard = WriterShard::new(&mut cells);
+    ///     let r: &u32 = shard.get(0).unwrap();
+    ///     *shard.as_cells_mut()[0].borrow_mut(&mut token) = 99;
+    ///     let _ = *r;
+    /// });
+    /// ```
     #[inline]
     #[must_use]
-    pub fn as_cells(&self) -> &[MelinoeCell<'brand, T>] {
+    pub fn as_cells_mut(&mut self) -> &mut [MelinoeCell<'brand, T>] {
         self.cells
     }
 
