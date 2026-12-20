@@ -4,11 +4,21 @@ All notable changes to `melinoe` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/) and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [0.11.0] - Unreleased
+
+### Breaking
+
+- [major] Replace `WriterShard::as_cells(&self)` with `WriterShard::as_cells_mut(&mut self)` so token-mediated writes cannot alias permit-free `&T` views from the shard (`#114`).
+
 ## [Unreleased]
 
 ### Changed
 
 - [patch] Derive branded deque shards on demand. Reuse the slice driver for contiguous queues and remove per-shard descriptor storage from wrapped queues. Preserve shard order and logical offsets.
+
+### Fixed
+
+- [patch] Route `BrandedVecDeque`'s `From<VecDeque<T>>` and `into_vec_deque` conversions through `Vec::from_raw_parts` instead of `ptr::read` between `repr(Rust)` `VecDeque` instantiations (`#115`).
 
 ## [0.10.2] — 2026-11-28
 

@@ -58,3 +58,16 @@ fn empty_region_views_are_valid() {
         assert!(cells.borrow_slice_mut(&mut token).is_empty());
     });
 }
+
+#[test]
+fn writer_shard_as_cells_mut_supports_token_writes() {
+    use melinoe::region::WriterShard;
+
+    brand_scope(|mut token| {
+        let mut cells = [MelinoeCell::new(1_u32), MelinoeCell::new(2_u32)];
+        let mut shard = WriterShard::new(&mut cells);
+        *shard.as_cells_mut()[0].borrow_mut(&mut token) = 99;
+        assert_eq!(shard.get(0), Some(&99));
+        assert_eq!(shard.get(1), Some(&2));
+    });
+}
