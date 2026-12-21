@@ -88,21 +88,26 @@ impl<'brand, T> Extend<T> for BrandedVecDeque<'brand, T> {
 }
 
 impl<'brand, T> From<VecDeque<T>> for BrandedVecDeque<'brand, T> {
+    /// Converts a `VecDeque<T>` without allocating.
+    ///
+    /// Runs in `O(1)` when contiguous at `head == 0`, and performs an `O(n)`
+    /// in-place linearization when `head > 0` or wrapped.
     #[inline]
     fn from(values: VecDeque<T>) -> Self {
+        let values = alloc::vec::Vec::from(values);
         // SAFETY: `MelinoeCell<'brand, T>` is `#[repr(transparent)]` over
-        // `UnsafeCell<T>`, preserving the element's size, alignment, and
-        // validity. `VecDeque` stores the element allocation and metadata
-        // independently of the element value, so reinterpreting its element
-        // type preserves the deque representation. `ManuallyDrop` prevents
-        // the source deque from being dropped, and `ptr::read` transfers that
-        // representation to the branded owner exactly once.
-        unsafe {
-            let values = core::mem::ManuallyDrop::new(values);
-            let cells = core::ptr::read(
-                core::ptr::addr_of!(*values).cast::<VecDeque<MelinoeCell<'brand, T>>>(),
-            );
-            Self { cells }
+        // `UnsafeCell<T>`, so element size, alignment, and validity match `T`.
+        // `ManuallyDrop` transfers the `Vec` allocation once through
+        // `Vec::from_raw_parts` without assuming `VecDeque` layout equality.
+        let cells = unsafe {
+            let mut values = core::mem::ManuallyDrop::new(values);
+            let len = values.len();
+            let cap = values.capacity();
+            let ptr = values.as_mut_ptr().cast::<MelinoeCell<'brand, T>>();
+            alloc::vec::Vec::from_raw_parts(ptr, len, cap)
+        };
+        Self {
+            cells: VecDeque::from(cells),
         }
     }
 }
