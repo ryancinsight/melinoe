@@ -8,8 +8,8 @@ publish = false
 
 [dependencies]
 melinoe = { path = "../.." }
-hephaestus-core = { version = "0.35", git = "https://github.com/ryancinsight/hephaestus.git" }
-hephaestus-wgpu = { version = "0.35", git = "https://github.com/ryancinsight/hephaestus.git" }
+hephaestus-core = { version = "0.39", git = "https://github.com/ryancinsight/hephaestus.git" }
+hephaestus-wgpu = { version = "0.37", git = "https://github.com/ryancinsight/hephaestus.git" }
 
 # Use the implementation under test for the memory stack's transitive dependency.
 [patch.crates-io]
