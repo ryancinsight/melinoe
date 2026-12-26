@@ -99,3 +99,36 @@ fn ref_map_split_disjoint_reads() {
 /// ```
 #[test]
 fn projection_preserves_exclusion_doc() {}
+
+#[test]
+fn ref_and_mut_filter_map_preserve_guard_on_err() {
+    brand_scope(|mut token| {
+        let cell = MelinoeCell::new(Header { tag: 7, len: 42 });
+
+        let ok_ref =
+            MelinoeRef::filter_map(cell.borrow(&token), |h| (h.tag == 7).then_some(&h.len));
+        assert_eq!(ok_ref.ok().as_deref(), Some(&42));
+
+        let err_ref =
+            MelinoeRef::filter_map(cell.borrow(&token), |h| (h.tag == 99).then_some(&h.len));
+        assert_eq!(err_ref.err().as_deref(), Some(&Header { tag: 7, len: 42 }));
+
+        {
+            let ok_mut = MelinoeMut::filter_map(cell.borrow_mut(&mut token), |h| {
+                (h.tag == 7).then_some(&mut h.len)
+            });
+            let mut projected = ok_mut.expect("tag matches");
+            *projected = 100;
+        }
+        assert_eq!(*cell.borrow(&token), Header { tag: 7, len: 100 });
+
+        {
+            let err_mut = MelinoeMut::filter_map(cell.borrow_mut(&mut token), |h| {
+                (h.tag == 99).then_some(&mut h.len)
+            });
+            let mut original = err_mut.expect_err("tag does not match");
+            original.tag = 8;
+        }
+        assert_eq!(*cell.borrow(&token), Header { tag: 8, len: 100 });
+    });
+}

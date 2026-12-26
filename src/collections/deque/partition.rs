@@ -74,7 +74,7 @@ impl<'brand, T> BrandedVecDeque<'brand, T> {
     pub fn partition_map_with<'a, P, R, F>(
         &'a self,
         permit: P,
-        plan: crate::sync::PartitionPlan,
+        plan: impl crate::sync::PartitionPolicy,
         f: F,
     ) -> Vec<R>
     where
@@ -87,13 +87,8 @@ impl<'brand, T> BrandedVecDeque<'brand, T> {
         if s2.is_empty() {
             return crate::sync::partition_read_map_with(s1, plan, f);
         }
-        DequeShardPlan::from_lengths(s1.len(), s2.len(), plan).map(|shard| {
-            let values = match shard.segment {
-                DequeSegment::Front => s1,
-                DequeSegment::Back => s2,
-            };
-            f(shard.start, &values[shard.offset..shard.offset + shard.len])
-        })
+        DequeShardPlan::from_lengths(s1.len(), s2.len(), plan)
+            .map(|shard| f(shard.start, shard.read_slice(s1, s2)))
     }
 
     /// Split a permit-gated shared queue into disjoint read shards and run `f`
@@ -103,14 +98,20 @@ impl<'brand, T> BrandedVecDeque<'brand, T> {
     pub fn partition_for_each_with<'a, P, F>(
         &'a self,
         permit: P,
-        plan: crate::sync::PartitionPlan,
+        plan: impl crate::sync::PartitionPolicy,
         f: F,
     ) where
         P: ReadPermit<'brand> + 'a,
         T: Sync,
         F: Fn(usize, &[T]) + Sync,
     {
-        self.partition_map_with(permit, plan, f);
+        let (s1, s2) = self.as_slices(permit);
+        if s2.is_empty() {
+            crate::sync::partition_read_for_each_with(s1, plan, f);
+            return;
+        }
+        DequeShardPlan::from_lengths(s1.len(), s2.len(), plan)
+            .for_each(|shard| f(shard.start, shard.read_slice(s1, s2)));
     }
 
     /// Split the queue into disjoint writer shards and mutate them
@@ -161,19 +162,36 @@ impl<'brand, T> BrandedVecDeque<'brand, T> {
     /// ```
     #[cfg(feature = "std")]
     #[inline]
-    pub fn partition_for_each_mut_with<F>(&mut self, plan: crate::sync::PartitionPlan, f: F)
+    pub fn partition_for_each_mut_with<F>(&mut self, plan: impl crate::sync::PartitionPolicy, f: F)
     where
         T: Send,
         F: Fn(usize, &mut [T]) + Sync,
     {
-        self.partition_map_mut_with(plan, f);
+        let (s1, s2) = self.cells.as_mut_slices();
+        if s2.is_empty() {
+            crate::sync::partition_for_each_with(s1, plan, |start, mut shard| {
+                f(start, shard.as_mut_slice());
+            });
+            return;
+        }
+        let plan = DequeShardPlan::from_lengths(s1.len(), s2.len(), plan);
+        let slices = DequeMutSlices::new(s1, s2);
+        plan.for_each(|shard| {
+            // SAFETY: the partition driver invokes each index once and the plan
+            // maps distinct indices to disjoint ranges of the original slices.
+            unsafe { slices.with_shard_mut(shard, &f) }
+        });
     }
 
     /// Split the queue into disjoint writer shards and return one result per
     /// shard in partition order.
     #[cfg(feature = "std")]
     #[inline]
-    pub fn partition_map_mut_with<R, F>(&mut self, plan: crate::sync::PartitionPlan, f: F) -> Vec<R>
+    pub fn partition_map_mut_with<R, F>(
+        &mut self,
+        plan: impl crate::sync::PartitionPolicy,
+        f: F,
+    ) -> Vec<R>
     where
         T: Send,
         R: Send,
@@ -188,6 +206,115 @@ impl<'brand, T> BrandedVecDeque<'brand, T> {
         let plan = DequeShardPlan::from_lengths(s1.len(), s2.len(), plan);
         let slices = DequeMutSlices::new(s1, s2);
         plan.map(|shard| {
+            // SAFETY: the partition driver invokes each index once and the plan
+            // maps distinct indices to disjoint ranges of the original slices.
+            unsafe { slices.with_shard_mut(shard, &f) }
+        })
+    }
+
+    /// Split a permit-gated shared queue into disjoint read shards and run `f`
+    /// directly on the statically known [`ParallelExecutor`](crate::sync::ParallelExecutor)
+    /// `E`, returning per-shard results.
+    #[cfg(feature = "std")]
+    #[inline]
+    pub fn partition_map_on<'a, E, P, R, F>(
+        &'a self,
+        permit: P,
+        plan: impl crate::sync::PartitionPolicy,
+        f: F,
+    ) -> Vec<R>
+    where
+        E: crate::sync::ParallelExecutor,
+        P: ReadPermit<'brand> + 'a,
+        T: Sync,
+        R: Send,
+        F: Fn(usize, &[T]) -> R + Sync,
+    {
+        let (s1, s2) = self.as_slices(permit);
+        if s2.is_empty() {
+            return crate::sync::partition_read_map_on::<E, _, _, _>(s1, plan, f);
+        }
+        DequeShardPlan::from_lengths(s1.len(), s2.len(), plan)
+            .map_on::<E, _, _>(|shard| f(shard.start, shard.read_slice(s1, s2)))
+    }
+
+    /// Split a permit-gated shared queue into disjoint read shards and run `f`
+    /// directly on the statically known [`ParallelExecutor`](crate::sync::ParallelExecutor)
+    /// `E`, discarding results.
+    #[cfg(feature = "std")]
+    #[inline]
+    pub fn partition_for_each_on<'a, E, P, F>(
+        &'a self,
+        permit: P,
+        plan: impl crate::sync::PartitionPolicy,
+        f: F,
+    ) where
+        E: crate::sync::ParallelExecutor,
+        P: ReadPermit<'brand> + 'a,
+        T: Sync,
+        F: Fn(usize, &[T]) + Sync,
+    {
+        let (s1, s2) = self.as_slices(permit);
+        if s2.is_empty() {
+            crate::sync::partition_read_for_each_on::<E, _, _>(s1, plan, f);
+            return;
+        }
+        DequeShardPlan::from_lengths(s1.len(), s2.len(), plan)
+            .for_each_on::<E, _>(|shard| f(shard.start, shard.read_slice(s1, s2)));
+    }
+
+    /// Split the queue into disjoint writer shards and mutate them directly on
+    /// the statically known [`ParallelExecutor`](crate::sync::ParallelExecutor)
+    /// `E`.
+    #[cfg(feature = "std")]
+    #[inline]
+    pub fn partition_for_each_mut_on<E, F>(&mut self, plan: impl crate::sync::PartitionPolicy, f: F)
+    where
+        E: crate::sync::ParallelExecutor,
+        T: Send,
+        F: Fn(usize, &mut [T]) + Sync,
+    {
+        let (s1, s2) = self.cells.as_mut_slices();
+        if s2.is_empty() {
+            crate::sync::partition_for_each_on::<E, _, _>(s1, plan, |start, mut shard| {
+                f(start, shard.as_mut_slice());
+            });
+            return;
+        }
+        let plan = DequeShardPlan::from_lengths(s1.len(), s2.len(), plan);
+        let slices = DequeMutSlices::new(s1, s2);
+        plan.for_each_on::<E, _>(|shard| {
+            // SAFETY: the partition driver invokes each index once and the plan
+            // maps distinct indices to disjoint ranges of the original slices.
+            unsafe { slices.with_shard_mut(shard, &f) }
+        });
+    }
+
+    /// Split the queue into disjoint writer shards and run `f` directly on the
+    /// statically known [`ParallelExecutor`](crate::sync::ParallelExecutor) `E`,
+    /// returning one result per shard in partition order.
+    #[cfg(feature = "std")]
+    #[inline]
+    pub fn partition_map_mut_on<E, R, F>(
+        &mut self,
+        plan: impl crate::sync::PartitionPolicy,
+        f: F,
+    ) -> Vec<R>
+    where
+        E: crate::sync::ParallelExecutor,
+        T: Send,
+        R: Send,
+        F: Fn(usize, &mut [T]) -> R + Sync,
+    {
+        let (s1, s2) = self.cells.as_mut_slices();
+        if s2.is_empty() {
+            return crate::sync::partition_map_on::<E, _, _, _>(s1, plan, |start, mut shard| {
+                f(start, shard.as_mut_slice())
+            });
+        }
+        let plan = DequeShardPlan::from_lengths(s1.len(), s2.len(), plan);
+        let slices = DequeMutSlices::new(s1, s2);
+        plan.map_on::<E, _, _>(|shard| {
             // SAFETY: the partition driver invokes each index once and the plan
             // maps distinct indices to disjoint ranges of the original slices.
             unsafe { slices.with_shard_mut(shard, &f) }

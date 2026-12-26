@@ -65,6 +65,12 @@ impl<'brand, T> BrandedVec<'brand, T> {
         self.cells.reserve(additional);
     }
 
+    /// Reserve the minimum capacity for at least `additional` more values.
+    #[inline]
+    pub fn reserve_exact(&mut self, additional: usize) {
+        self.cells.reserve_exact(additional);
+    }
+
     /// Remove all values from the vector.
     #[inline]
     pub fn clear(&mut self) {
@@ -77,10 +83,69 @@ impl<'brand, T> BrandedVec<'brand, T> {
         self.cells.truncate(len);
     }
 
+    /// Shrink capacity down to at least `min_capacity`.
+    #[inline]
+    pub fn shrink_to(&mut self, min_capacity: usize) {
+        self.cells.shrink_to(min_capacity);
+    }
+
     /// Shrink capacity as close to length as the allocator permits.
     #[inline]
     pub fn shrink_to_fit(&mut self) {
         self.cells.shrink_to_fit();
+    }
+
+    /// Temporarily expose the backing allocation as `&mut Vec<T>` through a
+    /// panic-safe guard so stdlib specializations (e.g. `Copy` `memcpy` /
+    /// bulk-fill) run directly on `Vec<T>`.
+    #[inline]
+    fn with_inner_vec<R>(&mut self, f: impl FnOnce(&mut Vec<T>) -> R) -> R {
+        struct VecBorrowGuard<'a, 'brand, T> {
+            dst: &'a mut Vec<MelinoeCell<'brand, T>>,
+            vec: core::mem::ManuallyDrop<Vec<T>>,
+        }
+
+        impl<T> Drop for VecBorrowGuard<'_, '_, T> {
+            fn drop(&mut self) {
+                // SAFETY: `self.vec` was created from `core::mem::take(self.dst)`
+                // and is moved out once here during drop; `BrandedVec::from`
+                // transfers the allocation back into `self.dst` with no copy.
+                let vec = unsafe { core::mem::ManuallyDrop::take(&mut self.vec) };
+                *self.dst = BrandedVec::from(vec).cells;
+            }
+        }
+
+        let owned = core::mem::take(&mut self.cells);
+        let vec = BrandedVec { cells: owned }.into_vec();
+        let mut guard = VecBorrowGuard {
+            dst: &mut self.cells,
+            vec: core::mem::ManuallyDrop::new(vec),
+        };
+        f(&mut guard.vec)
+    }
+
+    /// Clone and append all elements from `other` into `self`.
+    ///
+    /// Routes through `Vec::extend_from_slice` under a panic-safe guard so
+    /// `T: Copy` uses the standard library's bulk copy specialization.
+    #[inline]
+    pub fn extend_from_slice(&mut self, other: &[T])
+    where
+        T: Clone,
+    {
+        self.with_inner_vec(|vec| vec.extend_from_slice(other));
+    }
+
+    /// Resize the vector in place so that its length equals `new_len`.
+    ///
+    /// Routes through `Vec::resize` under a panic-safe guard so `T: Copy` uses
+    /// the standard library's bulk fill specialization.
+    #[inline]
+    pub fn resize(&mut self, new_len: usize, value: T)
+    where
+        T: Clone,
+    {
+        self.with_inner_vec(|vec| vec.resize(new_len, value));
     }
 
     /// Resize the vector by calling `f` for each inserted value.
@@ -115,6 +180,13 @@ impl<'brand, T> BrandedVec<'brand, T> {
     #[must_use]
     pub fn into_boxed_cells(self) -> Box<[MelinoeCell<'brand, T>]> {
         self.cells.into_boxed_slice()
+    }
+
+    /// Consume the branded vector and return the owned values as a boxed slice.
+    #[inline]
+    #[must_use]
+    pub fn into_boxed_slice(self) -> Box<[T]> {
+        self.into_vec().into_boxed_slice()
     }
 
     /// Consume the branded vector and return the owned values.

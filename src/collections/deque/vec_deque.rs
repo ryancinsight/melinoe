@@ -32,6 +32,35 @@ impl<'brand, T> BrandedVecDeque<'brand, T> {
         }
     }
 
+    /// Generate `len` values in index order inside this brand.
+    ///
+    /// Mirrors [`BrandedVec::from_fn`](crate::collections::BrandedVec::from_fn):
+    /// allocates once via a `TrustedLen` range iterator before transferring the
+    /// backing buffer into [`VecDeque`].
+    #[inline]
+    #[must_use]
+    pub fn from_fn<F>(len: usize, generate: F) -> Self
+    where
+        F: FnMut(usize) -> T,
+    {
+        Self {
+            cells: VecDeque::from(crate::collections::BrandedVec::from_fn(len, generate).cells),
+        }
+    }
+
+    /// Create a branded double-ended queue containing `len` clones of `value`.
+    ///
+    /// Allocates through `vec![value; len]` before wrapping in place so
+    /// zero-valued elements can take the allocator's zeroed-page fast path.
+    #[inline]
+    #[must_use]
+    pub fn from_elem(value: T, len: usize) -> Self
+    where
+        T: Clone,
+    {
+        Self::from(alloc::vec![value; len])
+    }
+
     /// Return the number of values in the queue.
     #[inline]
     #[must_use]
@@ -84,6 +113,15 @@ impl<'brand, T> Extend<T> for BrandedVecDeque<'brand, T> {
         I: IntoIterator<Item = T>,
     {
         self.cells.extend(iter.into_iter().map(MelinoeCell::new));
+    }
+}
+
+impl<'brand, T> From<alloc::vec::Vec<T>> for BrandedVecDeque<'brand, T> {
+    #[inline]
+    fn from(values: alloc::vec::Vec<T>) -> Self {
+        Self {
+            cells: VecDeque::from(crate::collections::BrandedVec::from(values).cells),
+        }
     }
 }
 

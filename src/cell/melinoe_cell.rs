@@ -60,6 +60,34 @@ impl<'brand, T> MelinoeCell<'brand, T> {
         core::mem::replace(&mut *self.borrow_mut(permit), value)
     }
 
+    /// Take the contained value, replacing it with `T::default()`.
+    #[inline]
+    pub fn take<'a, P>(&'a self, permit: P) -> T
+    where
+        T: Default,
+        P: WritePermit<'brand> + 'a,
+    {
+        self.replace(T::default(), permit)
+    }
+
+    /// Swap the contents of `self` and `other` under a write permit.
+    ///
+    /// Safe when `self` and `other` alias the same cell (a no-op).
+    #[inline]
+    pub fn swap<'a, P>(&'a self, other: &'a Self, _permit: P)
+    where
+        P: WritePermit<'brand> + 'a,
+    {
+        if !core::ptr::eq(self, other) {
+            // SAFETY: the live `WritePermit<'brand>` guarantees exclusive
+            // access to both cells for this call, and the pointer check above
+            // ensures `self` and `other` do not overlap.
+            unsafe {
+                core::ptr::swap(self.value.get(), other.value.get());
+            }
+        }
+    }
+
     /// Reborrow an exclusive slice as a slice of branded cells, in place.
     ///
     /// The slice analogue of [`from_mut`](Self::from_mut): because
@@ -138,6 +166,17 @@ impl<'brand, T: ?Sized> MelinoeCell<'brand, T> {
         // brand's unique token; while it is held no other read or write permit
         // of this brand can exist, so this `&mut T` is unaliased for `'a`.
         MelinoeMut::new(unsafe { &mut *self.value.get() })
+    }
+
+    /// Raw pointer to the underlying value.
+    ///
+    /// Dereferencing the pointer requires the same exclusivity discipline as
+    /// [`borrow`](Self::borrow) / [`borrow_mut`](Self::borrow_mut); prefer the
+    /// permit-gated methods.
+    #[inline]
+    #[must_use]
+    pub const fn as_ptr(&self) -> *mut T {
+        self.value.get()
     }
 
     /// Acquire `&mut T` from unique ownership of the cell—no token required.

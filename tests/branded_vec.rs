@@ -322,3 +322,256 @@ fn test_branded_vec_clone_with() {
         assert_eq!(cloned.as_slice(&token), &[10, 20, 30]);
     });
 }
+
+#[test]
+fn get_mut_slice_and_reserve_exact() {
+    brand_scope(|token| {
+        let mut values = BrandedVec::new();
+        values.reserve_exact(4);
+        assert!(values.capacity() >= 4);
+        values.extend([1_u32, 2, 3, 4]);
+        let slice = values.get_mut_slice();
+        slice[1] = 20;
+        slice[3] = 40;
+        assert_eq!(values.as_slice(&token), &[1, 20, 3, 40]);
+    });
+}
+
+#[test]
+fn from_elem_boxed_slice_shrink_to_extend_and_resize() {
+    brand_scope(|token| {
+        let mut values = BrandedVec::from_elem(0_u32, 4);
+        assert_eq!(values.as_slice(&token), &[0, 0, 0, 0]);
+
+        values.extend_from_slice(&[1, 2, 3]);
+        assert_eq!(values.as_slice(&token), &[0, 0, 0, 0, 1, 2, 3]);
+
+        values.resize(9, 7);
+        assert_eq!(values.as_slice(&token), &[0, 0, 0, 0, 1, 2, 3, 7, 7]);
+
+        values.reserve(64);
+        let expanded_cap = values.capacity();
+        values.truncate(3);
+        values.shrink_to(8);
+        assert!(values.capacity() >= 8 && values.capacity() <= expanded_cap);
+
+        let boxed = values.into_boxed_slice();
+        let boxed_ptr = boxed.as_ptr();
+        assert_eq!(&*boxed, &[0, 0, 0]);
+
+        let roundtrip = BrandedVec::from(boxed);
+        assert_eq!(roundtrip.as_slice(&token).as_ptr(), boxed_ptr);
+        assert_eq!(roundtrip.as_slice(&token), &[0, 0, 0]);
+    });
+}
+
+#[test]
+fn branded_drain_supports_fold_rfold_and_fused() {
+    use core::iter::FusedIterator;
+
+    fn assert_fused<I: FusedIterator>(_: &I) {}
+
+    brand_scope(|token| {
+        let mut values = (1_i32..=6).collect::<BrandedVec<_>>();
+        let mut drain = values.drain(1..5);
+        assert_fused(&drain);
+        assert_eq!(drain.len(), 4);
+        assert_eq!(drain.next(), Some(2));
+        assert_eq!(drain.next_back(), Some(5));
+        assert_eq!(drain.len(), 2);
+        let folded = drain.fold(0, |acc, v| acc * 10 + v);
+        assert_eq!(folded, 34);
+        assert_eq!(values.as_slice(&token), &[1, 6]);
+
+        let mut values = (1_i32..=4).collect::<BrandedVec<_>>();
+        let rfolded = values.drain(..).rfold(0, |acc, v| acc * 10 + v);
+        assert_eq!(rfolded, 4321);
+
+        let mut empty_drain = values.drain(..);
+        assert_eq!(empty_drain.next(), None);
+        assert_eq!(empty_drain.next(), None);
+    });
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn extend_from_slice_panic_restores_vec_without_leak_or_double_drop() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static LIVE: AtomicUsize = AtomicUsize::new(0);
+
+    struct PanicOnThird<'a> {
+        id: usize,
+        clones_left: &'a Cell<usize>,
+    }
+
+    impl Clone for PanicOnThird<'_> {
+        fn clone(&self) -> Self {
+            let left = self.clones_left.get();
+            assert!(left != 0, "clone failure");
+            self.clones_left.set(left - 1);
+            LIVE.fetch_add(1, Ordering::Relaxed);
+            Self {
+                id: self.id,
+                clones_left: self.clones_left,
+            }
+        }
+    }
+
+    impl Drop for PanicOnThird<'_> {
+        fn drop(&mut self) {
+            LIVE.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
+    LIVE.store(0, Ordering::Relaxed);
+    let clones_left = Cell::new(2);
+    let source = [
+        PanicOnThird {
+            id: 10,
+            clones_left: &clones_left,
+        },
+        PanicOnThird {
+            id: 20,
+            clones_left: &clones_left,
+        },
+        PanicOnThird {
+            id: 30,
+            clones_left: &clones_left,
+        },
+    ];
+    LIVE.fetch_add(3, Ordering::Relaxed);
+
+    brand_scope(|token| {
+        let mut values = BrandedVec::new();
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            values.extend_from_slice(&source);
+        }));
+        assert!(res.is_err());
+        assert_eq!(values.len(), 2);
+        assert_eq!(values.as_slice(&token)[0].id, 10);
+        assert_eq!(values.as_slice(&token)[1].id, 20);
+        assert_eq!(LIVE.load(Ordering::Relaxed), 5);
+    });
+    drop(source);
+    assert_eq!(LIVE.load(Ordering::Relaxed), 0);
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn branded_vec_static_executor_partition_methods() {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    use melinoe::sync::{FixedChunk, FixedParts, ParallelExecutor};
+
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    struct InlineExec;
+
+    // SAFETY: invokes every index in `0..num_tasks` exactly once on the calling
+    // thread and returns only after all invocations complete.
+    unsafe impl ParallelExecutor for InlineExec {
+        unsafe fn run_indexed(num_tasks: usize, task: unsafe fn(usize, *mut ()), context: *mut ()) {
+            for index in 0..num_tasks {
+                CALLS.fetch_add(1, Ordering::Relaxed);
+                // SAFETY: forwarded from caller with unique `index`.
+                unsafe {
+                    task(index, context);
+                }
+            }
+        }
+    }
+
+    CALLS.store(0, Ordering::Relaxed);
+    brand_scope(|token| {
+        let mut values = BrandedVec::from_elem(0_usize, 12);
+        values.partition_for_each_mut_on::<InlineExec, _>(FixedParts::<3>, |start, shard| {
+            for (offset, slot) in shard.iter_mut().enumerate() {
+                *slot = start + offset;
+            }
+        });
+        assert_eq!(CALLS.load(Ordering::Relaxed), 3);
+
+        let lens =
+            values.partition_map_mut_on::<InlineExec, _, _>(FixedChunk::<4>, |start, shard| {
+                for slot in shard.iter_mut() {
+                    *slot += start;
+                }
+                shard.len()
+            });
+        assert_eq!(lens, [4, 4, 4]);
+        assert_eq!(CALLS.load(Ordering::Relaxed), 6);
+
+        let sums =
+            values.partition_map_on::<InlineExec, _, _, _>(&token, FixedChunk::<4>, |_, shard| {
+                shard.iter().sum::<usize>()
+            });
+        assert_eq!(sums, [6, 38, 70]);
+        assert_eq!(CALLS.load(Ordering::Relaxed), 9);
+
+        let visited = AtomicUsize::new(0);
+        values.partition_for_each_on::<InlineExec, _, _>(&token, FixedParts::<3>, |_, shard| {
+            visited.fetch_add(shard.iter().sum::<usize>(), Ordering::Relaxed);
+        });
+        assert_eq!(visited.load(Ordering::Relaxed), 114);
+        assert_eq!(CALLS.load(Ordering::Relaxed), 12);
+    });
+}
+
+#[test]
+fn branded_drain_supports_nth_and_nth_back() {
+    brand_scope(|token| {
+        let mut values = (0_i32..8).collect::<BrandedVec<_>>();
+        {
+            let mut drain = values.drain(1..7);
+            assert_eq!(drain.nth(1), Some(2));
+            assert_eq!(drain.nth_back(1), Some(5));
+            assert_eq!(drain.len(), 2);
+            assert_eq!(drain.next_back(), Some(4));
+            assert_eq!(drain.nth_back(3), None);
+        }
+        assert_eq!(values.as_slice(&token), &[0, 7]);
+    });
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn branded_drain_nth_drops_skipped_and_survives_drop_panic() {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    static DROPS: AtomicUsize = AtomicUsize::new(0);
+
+    struct TrackDrop {
+        id: usize,
+        panic_on_drop: bool,
+    }
+
+    impl Drop for TrackDrop {
+        fn drop(&mut self) {
+            DROPS.fetch_add(1, Ordering::Relaxed);
+            assert!(!self.panic_on_drop, "drop panic at {}", self.id);
+        }
+    }
+
+    DROPS.store(0, Ordering::Relaxed);
+    brand_scope(|token| {
+        let mut values = (0..6)
+            .map(|id| TrackDrop {
+                id,
+                panic_on_drop: id == 2,
+            })
+            .collect::<BrandedVec<_>>();
+
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut drain = values.drain(1..5);
+            // Skips ids 1 and 2 (panics while dropping id 2 inside `nth`).
+            let _ = drain.nth(2);
+        }))
+        .is_err();
+        assert!(panicked);
+        // Drain drop glue cleans up remaining drained elements (ids 1..5 = 4 drops).
+        assert_eq!(DROPS.load(Ordering::Relaxed), 4);
+        let remaining: Vec<usize> = values.as_slice(&token).iter().map(|v| v.id).collect();
+        assert_eq!(remaining, vec![0, 5]);
+    });
+    assert_eq!(DROPS.load(Ordering::Relaxed), 6);
+}

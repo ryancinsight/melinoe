@@ -11,8 +11,9 @@ use std::vec::Vec;
 use crate::cell::MelinoeCell;
 use crate::region::WriterShard;
 
-use super::driver_core::drive;
-use super::plan::PartitionPlan;
+use super::driver_core::{drive, drive_for_each, drive_for_each_on, drive_on};
+use super::executor::ParallelExecutor;
+use super::plan::{AvailableParallelism, PartitionPlan, PartitionPolicy};
 
 /// Split `cells` into `parts` disjoint shards and run `f` on each concurrently,
 /// returning the per-shard results in partition order.
@@ -56,6 +57,7 @@ use super::plan::PartitionPlan;
 ///     }
 /// });
 /// ```
+#[inline]
 pub fn partition_map<'brand, T, R, F>(
     cells: &mut [MelinoeCell<'brand, T>],
     parts: usize,
@@ -72,10 +74,9 @@ where
 /// Split `cells` according to `plan` and run `f` on each disjoint shard
 /// concurrently, returning per-shard results in partition order.
 ///
-/// Use [`PartitionPlan::available_parallelism`] when the caller wants the
-/// current process's reported hardware parallelism, or
-/// [`PartitionPlan::chunk_size`] when cache/NUMA tiling is more important than
-/// a fixed worker count.
+/// Accepts either the runtime [`PartitionPlan`] enum or a zero-sized
+/// compile-time [`PartitionPolicy`] (`FixedParts`, `FixedChunk`,
+/// `AvailableParallelism`).
 ///
 /// # Panics
 ///
@@ -83,7 +84,7 @@ where
 #[inline]
 pub fn partition_map_with<'brand, T, R, F>(
     cells: &mut [MelinoeCell<'brand, T>],
-    plan: PartitionPlan,
+    plan: impl PartitionPolicy,
     f: F,
 ) -> Vec<R>
 where
@@ -91,23 +92,59 @@ where
     R: Send,
     F: Fn(usize, WriterShard<'_, 'brand, T>) -> R + Sync,
 {
-    let chunk = plan.resolve(cells.len());
-    let chunk_size = chunk.max(1);
-    let par = WriterShard::new(cells).par_chunks(chunk_size);
-    let num_chunks = par.len();
-    if num_chunks == 0 {
+    if cells.is_empty() {
         return Vec::new();
     }
+    let chunk_size = plan.chunk_len_for(cells.len()).max(1);
+    let par = WriterShard::new(cells).par_chunks(chunk_size);
+    let num_chunks = par.len();
 
     drive(num_chunks, |index| {
-        let (start, _) = par.range(index);
         // SAFETY: `drive` invokes each `index` in `0..num_chunks` at most once
         // (both the registered-executor and scoped-thread paths uphold this), and
         // `num_chunks == par.len()`, so every `index` is in range and requested
         // exactly once — the disjointness and single-use contract of
-        // `get_unchecked_chunk`. The shard's `'a` borrow is the exclusive borrow
-        // of `cells` captured by `par`, kept alive across the whole `drive` call.
-        let shard = unsafe { par.get_unchecked_chunk(index) };
+        // `get_unchecked_chunk_with_start`. The shard's `'a` borrow is the
+        // exclusive borrow of `cells` captured by `par`, kept alive across the
+        // whole `drive` call.
+        let (start, shard) = unsafe { par.get_unchecked_chunk_with_start(index) };
+        f(start, shard)
+    })
+}
+
+/// Split `cells` according to `plan` and run `f` on each disjoint shard
+/// directly on the statically known [`ParallelExecutor`] `E`, returning
+/// per-shard results in partition order.
+///
+/// Bypasses the global executor `AtomicPtr` load and indirect shim call.
+///
+/// # Panics
+///
+/// Propagates (re-raises) any panic that unwinds out of `f` on a worker thread.
+#[inline]
+pub fn partition_map_on<'brand, E, T, R, F>(
+    cells: &mut [MelinoeCell<'brand, T>],
+    plan: impl PartitionPolicy,
+    f: F,
+) -> Vec<R>
+where
+    E: ParallelExecutor,
+    T: Send,
+    R: Send,
+    F: Fn(usize, WriterShard<'_, 'brand, T>) -> R + Sync,
+{
+    if cells.is_empty() {
+        return Vec::new();
+    }
+    let chunk_size = plan.chunk_len_for(cells.len()).max(1);
+    let par = WriterShard::new(cells).par_chunks(chunk_size);
+    let num_chunks = par.len();
+
+    drive_on::<E, _, _>(num_chunks, |index| {
+        // SAFETY: `drive_on` invokes each `index` in `0..num_chunks` exactly
+        // once via `E::run_indexed`'s contract, matching
+        // `get_unchecked_chunk_with_start`.
+        let (start, shard) = unsafe { par.get_unchecked_chunk_with_start(index) };
         f(start, shard)
     })
 }
@@ -115,8 +152,7 @@ where
 /// Split `cells` using the process's reported hardware parallelism and run `f`
 /// on each disjoint shard concurrently.
 ///
-/// Equivalent to `partition_map_with(cells,
-/// PartitionPlan::available_parallelism(), f)`.
+/// Equivalent to `partition_map_with(cells, AvailableParallelism, f)`.
 #[inline]
 pub fn partition_map_available<'brand, T, R, F>(
     cells: &mut [MelinoeCell<'brand, T>],
@@ -127,7 +163,7 @@ where
     R: Send,
     F: Fn(usize, WriterShard<'_, 'brand, T>) -> R + Sync,
 {
-    partition_map_with(cells, PartitionPlan::available_parallelism(), f)
+    partition_map_with(cells, AvailableParallelism, f)
 }
 
 /// Split `cells` into `parts` disjoint shards and run `f` on each concurrently,
@@ -144,7 +180,7 @@ where
     T: Send,
     F: Fn(usize, WriterShard<'_, 'brand, T>) + Sync,
 {
-    partition_map(cells, parts, f);
+    partition_for_each_with(cells, PartitionPlan::parts(parts), f);
 }
 
 /// Split `cells` according to `plan` and run `f` on each disjoint shard
@@ -156,13 +192,60 @@ where
 #[inline]
 pub fn partition_for_each_with<'brand, T, F>(
     cells: &mut [MelinoeCell<'brand, T>],
-    plan: PartitionPlan,
+    plan: impl PartitionPolicy,
     f: F,
 ) where
     T: Send,
     F: Fn(usize, WriterShard<'_, 'brand, T>) + Sync,
 {
-    partition_map_with(cells, plan, f);
+    if cells.is_empty() {
+        return;
+    }
+    let chunk_size = plan.chunk_len_for(cells.len()).max(1);
+    let par = WriterShard::new(cells).par_chunks(chunk_size);
+    let num_chunks = par.len();
+
+    drive_for_each(num_chunks, |index| {
+        // SAFETY: `drive_for_each` invokes each `index` in `0..num_chunks` at
+        // most once, and `num_chunks == par.len()`, matching
+        // `get_unchecked_chunk_with_start`'s disjointness and single-use
+        // contract.
+        let (start, shard) = unsafe { par.get_unchecked_chunk_with_start(index) };
+        f(start, shard);
+    });
+}
+
+/// Split `cells` according to `plan` and run `f` on each disjoint shard
+/// directly on the statically known [`ParallelExecutor`] `E`, discarding
+/// results.
+///
+/// # Panics
+///
+/// Propagates any panic from a worker thread, as [`partition_map_on`].
+#[inline]
+pub fn partition_for_each_on<'brand, E, T, F>(
+    cells: &mut [MelinoeCell<'brand, T>],
+    plan: impl PartitionPolicy,
+    f: F,
+) where
+    E: ParallelExecutor,
+    T: Send,
+    F: Fn(usize, WriterShard<'_, 'brand, T>) + Sync,
+{
+    if cells.is_empty() {
+        return;
+    }
+    let chunk_size = plan.chunk_len_for(cells.len()).max(1);
+    let par = WriterShard::new(cells).par_chunks(chunk_size);
+    let num_chunks = par.len();
+
+    drive_for_each_on::<E, _>(num_chunks, |index| {
+        // SAFETY: `drive_for_each_on` invokes each `index` in `0..num_chunks`
+        // exactly once via `E::run_indexed`'s contract, matching
+        // `get_unchecked_chunk_with_start`.
+        let (start, shard) = unsafe { par.get_unchecked_chunk_with_start(index) };
+        f(start, shard);
+    });
 }
 
 /// Split `cells` using the process's reported hardware parallelism and run `f`
@@ -173,5 +256,5 @@ where
     T: Send,
     F: Fn(usize, WriterShard<'_, 'brand, T>) + Sync,
 {
-    partition_map_available(cells, f);
+    partition_for_each_with(cells, AvailableParallelism, f);
 }

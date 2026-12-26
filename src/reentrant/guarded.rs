@@ -1,5 +1,5 @@
 use crate::reentrant::error::Reentered;
-use crate::reentrant::reset::Reset;
+use crate::reentrant::reset::{reentered, Reset};
 use core::cell::{Cell, UnsafeCell};
 
 /// A thread-confined cell that hands out one exclusive `&mut T` at a time.
@@ -99,7 +99,7 @@ impl<T: ?Sized> GuardedCell<T> {
     #[inline]
     pub unsafe fn enter_unguarded<R>(&self, f: impl FnOnce(&mut T) -> R) -> Result<R, Reentered> {
         if self.active.get() {
-            return Err(Reentered);
+            return Err(reentered());
         }
         // SAFETY: the flag is clear, so no guarded `&mut T` is live; the cell is
         // thread-confined (`!Sync`); and the caller's contract forbids re-entry,

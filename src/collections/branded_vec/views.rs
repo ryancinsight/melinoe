@@ -44,6 +44,14 @@ impl<'brand, T> BrandedVec<'brand, T> {
         self.cells.borrow_slice_mut(permit)
     }
 
+    /// View the whole vector as a mutable slice through unique ownership — no
+    /// token required.
+    #[inline]
+    #[must_use]
+    pub fn get_mut_slice(&mut self) -> &mut [T] {
+        crate::region::WriterShard::new(&mut self.cells).into_mut_slice()
+    }
+
     /// Return a zero-copy borrowed `Cow` over the branded slice.
     #[inline]
     pub fn borrow_cow<'a, P>(&'a self, permit: P) -> Cow<'a, [T]>
@@ -83,7 +91,7 @@ impl<'brand, T> BrandedVec<'brand, T> {
         T: Clone,
         P: ReadPermit<'brand> + 'a,
     {
-        self.as_slice(permit).iter().cloned().collect::<Self>()
+        Self::from(self.as_slice(permit).to_vec())
     }
 
     /// Return a `Cow` according to a runtime retain decision.

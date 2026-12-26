@@ -1,4 +1,96 @@
 use core::num::NonZeroUsize;
+use core::sync::atomic::{AtomicUsize, Ordering};
+
+static CACHED_PARALLELISM: AtomicUsize = AtomicUsize::new(0);
+
+#[cold]
+#[inline(never)]
+fn init_available_parallelism() -> usize {
+    let parts = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
+    CACHED_PARALLELISM.store(parts, Ordering::Relaxed);
+    parts
+}
+
+#[inline]
+pub(super) fn cached_available_parallelism() -> usize {
+    let cached = CACHED_PARALLELISM.load(Ordering::Relaxed);
+    if cached != 0 {
+        cached
+    } else {
+        init_available_parallelism()
+    }
+}
+
+mod sealed {
+    pub trait Sealed {}
+}
+
+/// Sealed strategy trait resolving a shard-sizing policy to a per-shard chunk
+/// length.
+///
+/// Accepting `impl PartitionPolicy` lets callers choose either the runtime
+/// [`PartitionPlan`] enum or the zero-sized compile-time policies
+/// ([`FixedParts`], [`FixedChunk`], [`AvailableParallelism`]) so the tiling
+/// branch folds away at monomorphization time.
+pub trait PartitionPolicy: sealed::Sealed + Copy {
+    /// Resolve this policy to a concrete per-shard chunk size for a region of
+    /// length `len` (always `>= 1`).
+    #[must_use]
+    fn chunk_len_for(self, len: usize) -> usize;
+}
+
+/// Compile-time fixed part-count policy (clamping `0` to `1`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FixedParts<const N: usize>;
+
+/// Compile-time fixed chunk-size policy (clamping `0` to `1`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FixedChunk<const N: usize>;
+
+/// Compile-time hardware-parallelism policy backed by a process-wide cached
+/// `available_parallelism()` lookup.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AvailableParallelism;
+
+impl<const N: usize> sealed::Sealed for FixedParts<N> {}
+impl<const N: usize> sealed::Sealed for FixedChunk<N> {}
+impl sealed::Sealed for AvailableParallelism {}
+impl sealed::Sealed for PartitionPlan {}
+
+impl<const N: usize> PartitionPolicy for FixedParts<N> {
+    #[inline]
+    fn chunk_len_for(self, len: usize) -> usize {
+        if N <= 1 {
+            return len.max(1);
+        }
+        chunk_for_parts(len, N)
+    }
+}
+
+impl<const N: usize> PartitionPolicy for FixedChunk<N> {
+    #[inline]
+    fn chunk_len_for(self, _len: usize) -> usize {
+        if N == 0 {
+            1
+        } else {
+            N
+        }
+    }
+}
+
+impl PartitionPolicy for AvailableParallelism {
+    #[inline]
+    fn chunk_len_for(self, len: usize) -> usize {
+        chunk_for_parts(len, cached_available_parallelism())
+    }
+}
+
+impl PartitionPolicy for PartitionPlan {
+    #[inline]
+    fn chunk_len_for(self, len: usize) -> usize {
+        PartitionPlan::chunk_len_for(self, len)
+    }
+}
 
 /// Shard sizing policy for partitioned scoped-thread execution.
 ///
@@ -12,10 +104,10 @@ pub enum PartitionPlan {
     Parts(NonZeroUsize),
     /// Split into at most hardware-parallel shard count.
     ///
-    /// This uses `std::thread::available_parallelism()` and falls back to one
-    /// shard when the platform cannot report it. Consumers with a richer
-    /// topology provider can pass its validated processor count to
-    /// [`PartitionPlan::parts`] without adding a dependency to Melinoe.
+    /// This uses a cached `std::thread::available_parallelism()` lookup and
+    /// falls back to one shard when the platform cannot report it. Consumers
+    /// with a richer topology provider can pass its validated processor count
+    /// to [`PartitionPlan::parts`] without adding a dependency to Melinoe.
     AvailableParallelism,
     /// Split into non-empty shards containing at most this many cells.
     ChunkSize(NonZeroUsize),
@@ -53,22 +145,9 @@ impl PartitionPlan {
     pub fn chunk_len_for(self, len: usize) -> usize {
         match self {
             Self::Parts(parts) => chunk_for_parts(len, parts.get()),
-            Self::AvailableParallelism => {
-                let parts = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
-                chunk_for_parts(len, parts)
-            }
+            Self::AvailableParallelism => chunk_for_parts(len, cached_available_parallelism()),
             Self::ChunkSize(chunk_size) => chunk_size.get(),
         }
-    }
-
-    /// Resolve the plan for the partition driver.
-    ///
-    /// The shard *count* is intentionally not computed here: it is derived once,
-    /// at the single source of truth, from the [`ShardChunks`](crate::region)
-    /// iterator's exact size when the driver reserves worker capacity.
-    #[inline]
-    pub(super) fn resolve(self, len: usize) -> usize {
-        self.chunk_len_for(len)
     }
 }
 

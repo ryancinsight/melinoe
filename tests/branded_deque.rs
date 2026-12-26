@@ -28,6 +28,11 @@ fn wrapped_branded_queue<'brand, T>(
     deque
 }
 
+#[cfg(feature = "std")]
+fn wrapped_three_three_queue<'brand>() -> BrandedVecDeque<'brand, usize> {
+    wrapped_branded_queue(0_usize..8, 5, 8_usize..11)
+}
+
 #[test]
 fn double_ended_operations_preserve_logical_ordering() {
     brand_scope(|token| {
@@ -227,6 +232,28 @@ fn test_zero_copy_vec_deque_conversions() {
         converted.into_iter().collect::<alloc::vec::Vec<_>>(),
         &[41, 42, 43]
     );
+
+    // Wrapped VecDeque round-trip preserves logical order and capacity.
+    let mut wrapped = VecDeque::with_capacity(8);
+    for i in 0..6 {
+        wrapped.push_back(i);
+    }
+    for _ in 0..3 {
+        wrapped.pop_front();
+    }
+    for i in 6..9 {
+        wrapped.push_back(i);
+    }
+    let wrapped_cap = wrapped.capacity();
+    let branded_wrapped = BrandedVecDeque::from(wrapped);
+    assert_eq!(branded_wrapped.len(), 6);
+    assert_eq!(branded_wrapped.capacity(), wrapped_cap);
+    let back = branded_wrapped.into_vec_deque();
+    assert_eq!(back.capacity(), wrapped_cap);
+    assert_eq!(
+        back.into_iter().collect::<alloc::vec::Vec<_>>(),
+        &[3, 4, 5, 6, 7, 8]
+    );
 }
 
 #[cfg(feature = "std")]
@@ -324,10 +351,11 @@ fn partition_map_uses_one_logical_plan_for_wrapped_deque() {
     use melinoe::sync::PartitionPlan;
 
     brand_scope(|token| {
-        let deque = wrapped_branded_queue(0_usize..8, 5, 8_usize..11);
+        let deque = wrapped_three_three_queue();
         let (front, back) = deque.as_slices(&token);
         assert_eq!(front, &[5, 6, 7]);
         assert_eq!(back, &[8, 9, 10]);
+        assert!(!back.is_empty());
 
         let shards = deque.partition_map_with(&token, PartitionPlan::parts(2), |start, shard| {
             (start, shard.to_vec())
@@ -365,6 +393,8 @@ fn test_branded_deque_cow_boundary_helpers() {
         // 2. Wrapped case (force wrap-around)
         // Logical queue: [3, 4, 5, 6, 7, 8]
         let deque_wrapped = wrapped_branded_queue(0_i32..6, 3, 6..9);
+        let (_, back) = deque_wrapped.as_slices(&token);
+        assert!(!back.is_empty());
 
         let cow_wrapped = deque_wrapped.borrow_cow(&token);
         // Wrapped deques must allocate and return Cow::Owned
@@ -426,6 +456,8 @@ fn test_branded_deque_cow_with() {
 
         // 2. Wrapped case
         let deque_wrapped = wrapped_branded_queue(0_i32..6, 3, 6..9);
+        let (_, back) = deque_wrapped.as_slices(&token);
+        assert!(!back.is_empty());
 
         let cow_borrowed_wrapped = deque_wrapped.cow_with(&token, Borrowed);
         // Wrapped must allocate and return Cow::Owned
@@ -437,6 +469,12 @@ fn test_branded_deque_cow_with() {
 #[test]
 fn test_branded_deque_clone_with() {
     brand_scope(|token| {
+        // Empty deque.
+        let empty: BrandedVecDeque<'_, i32> = BrandedVecDeque::new();
+        let empty_clone = empty.clone_with(&token);
+        assert!(empty_clone.is_empty());
+
+        // Contiguous deque.
         let mut original = VecDeque::new();
         original.extend([100_i32, 200, 300]);
         let deque = BrandedVecDeque::from(original);
@@ -445,6 +483,37 @@ fn test_branded_deque_clone_with() {
         assert_eq!(cloned.len(), 3);
         let (s1, s2) = cloned.as_slices(&token);
         assert_eq!(s1, &[100, 200, 300]);
+        assert_eq!(s2, &[]);
+
+        // Wrapped deque (both ring segments non-empty).
+        let mut wrapped = BrandedVecDeque::with_capacity(6);
+        for i in 0..5_i32 {
+            wrapped.push_back(i);
+        }
+        assert_eq!(wrapped.pop_front(), Some(0));
+        assert_eq!(wrapped.pop_front(), Some(1));
+        wrapped.push_back(5);
+        wrapped.push_back(6);
+        let (ws1, ws2) = wrapped.as_slices(&token);
+        assert!(!ws1.is_empty() && !ws2.is_empty());
+        let wrapped_clone = wrapped.clone_with(&token);
+        assert_eq!(wrapped_clone.len(), 5);
+        let (cs1, cs2) = wrapped_clone.as_slices(&token);
+        assert_eq!(cs1, &[2, 3, 4, 5, 6]);
+        assert_eq!(cs2, &[]);
+    });
+}
+
+#[test]
+fn test_branded_deque_from_fn() {
+    brand_scope(|token| {
+        let empty: BrandedVecDeque<'_, usize> = BrandedVecDeque::from_fn(0, |i| i);
+        assert!(empty.is_empty());
+
+        let deque = BrandedVecDeque::from_fn(5, |i| i * 10);
+        assert_eq!(deque.len(), 5);
+        let (s1, s2) = deque.as_slices(&token);
+        assert_eq!(s1, &[0, 10, 20, 30, 40]);
         assert_eq!(s2, &[]);
     });
 }
@@ -477,6 +546,8 @@ fn partition_for_each_mut_wrapped_deque_correctness() {
     brand_scope(|token| {
         // Logical queue has length 6 (all zeros)
         let mut deque = wrapped_branded_queue([0_usize; 6], 3, [0, 0, 0]);
+        let (_, back) = deque.as_slices(&token);
+        assert!(!back.is_empty());
 
         deque.partition_for_each_mut_with(PartitionPlan::chunk_size(2), |start, shard| {
             for (offset, value) in shard.iter_mut().enumerate() {
@@ -521,6 +592,8 @@ fn partition_map_mut_wrapped_deque_correctness() {
     use melinoe::sync::PartitionPlan;
     brand_scope(|token| {
         let mut deque = wrapped_branded_queue([1_usize; 6], 3, [1, 1, 1]);
+        let (_, back) = deque.as_slices(&token);
+        assert!(!back.is_empty());
 
         let lengths = deque.partition_map_mut_with(PartitionPlan::chunk_size(2), |start, shard| {
             for value in shard.iter_mut() {
@@ -564,7 +637,9 @@ fn partition_map_mut_uses_one_logical_plan_for_wrapped_deque() {
     use melinoe::sync::PartitionPlan;
 
     brand_scope(|token| {
-        let mut deque = wrapped_branded_queue(0_usize..8, 5, 8_usize..11);
+        let mut deque = wrapped_three_three_queue();
+        let (_, back) = deque.as_slices(&token);
+        assert!(!back.is_empty());
 
         let lengths = deque.partition_map_mut_with(PartitionPlan::parts(2), |start, shard| {
             for (offset, value) in shard.iter_mut().enumerate() {
@@ -612,4 +687,275 @@ fn wrapped_vec_deque_round_trip_preserves_order_and_drop_count() {
     assert_eq!(drops.get(), 5);
     drop(round_tripped);
     assert_eq!(drops.get(), 12);
+}
+
+#[test]
+fn make_contiguous_and_shrink_to_normalize_wrapped_deque() {
+    use alloc::borrow::Cow;
+
+    brand_scope(|token| {
+        let mut deque = BrandedVecDeque::with_capacity(8);
+        for i in 0..6_usize {
+            deque.push_back(i);
+        }
+        for _ in 0..3 {
+            deque.pop_front();
+        }
+        for i in 6..9_usize {
+            deque.push_back(i);
+        }
+        let (_, back_before) = deque.as_slices(&token);
+        assert!(!back_before.is_empty());
+
+        let contiguous = deque.make_contiguous();
+        assert_eq!(contiguous, &[3, 4, 5, 6, 7, 8]);
+        contiguous[0] = 30;
+
+        let cow = deque.borrow_cow(&token);
+        assert!(matches!(cow, Cow::Borrowed(_)));
+        assert_eq!(&*cow, &[30, 4, 5, 6, 7, 8]);
+
+        deque.reserve(32);
+        let expanded = deque.capacity();
+        deque.shrink_to(8);
+        assert!(deque.capacity() >= 8 && deque.capacity() <= expanded);
+    });
+}
+
+#[test]
+fn branded_deque_drain_supports_fold_rfold_and_fused() {
+    use core::iter::FusedIterator;
+
+    fn assert_fused<I: FusedIterator>(_: &I) {}
+
+    brand_scope(|token| {
+        let mut deque = (1_i32..=6).collect::<BrandedVecDeque<_>>();
+        let mut drain = deque.drain(1..5);
+        assert_fused(&drain);
+        assert_eq!(drain.len(), 4);
+        assert_eq!(drain.next(), Some(2));
+        assert_eq!(drain.next_back(), Some(5));
+        assert_eq!(drain.len(), 2);
+        let folded = drain.fold(0, |acc, v| acc * 10 + v);
+        assert_eq!(folded, 34);
+        let (s1, s2) = deque.as_slices(&token);
+        assert_eq!(s1, &[1, 6]);
+        assert_eq!(s2, &[]);
+
+        let mut deque = (1_i32..=4).collect::<BrandedVecDeque<_>>();
+        let rfolded = deque.drain(..).rfold(0, |acc, v| acc * 10 + v);
+        assert_eq!(rfolded, 4321);
+
+        let mut empty_drain = deque.drain(..);
+        assert_eq!(empty_drain.next(), None);
+        assert_eq!(empty_drain.next(), None);
+    });
+}
+
+#[test]
+fn from_elem_from_vec_into_vec_and_get_mut_slices() {
+    brand_scope(|token| {
+        let zeros = BrandedVecDeque::from_elem(0_u32, 5);
+        let (z1, z2) = zeros.as_slices(&token);
+        assert_eq!(z1, &[0, 0, 0, 0, 0]);
+        assert_eq!(z2, &[]);
+
+        let raw = alloc::vec![10_u32, 20, 30, 40];
+        let raw_ptr = raw.as_ptr();
+        let deque = BrandedVecDeque::from(raw);
+        assert_eq!(deque.as_slices(&token).0.as_ptr(), raw_ptr);
+        let back = deque.into_vec();
+        assert_eq!(back.as_ptr(), raw_ptr);
+        assert_eq!(back, [10, 20, 30, 40]);
+
+        let mut wrapped = BrandedVecDeque::with_capacity(8);
+        wrapped.extend(0_usize..8);
+        for _ in 0..5 {
+            wrapped.pop_front();
+        }
+        wrapped.extend(8_usize..11);
+        let (s1, s2) = wrapped.get_mut_slices();
+        assert!(!s2.is_empty());
+        s1[0] = 50;
+        s2[0] = 80;
+        let (r1, r2) = wrapped.as_slices(&token);
+        assert_eq!(r1, &[50, 6, 7]);
+        assert_eq!(r2, &[80, 9, 10]);
+    });
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn branded_deque_static_executor_inline_and_heap_shards() {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    use melinoe::sync::{FixedChunk, FixedParts, ParallelExecutor};
+
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    struct InlineExec;
+
+    // SAFETY: invokes every index in `0..num_tasks` exactly once on the calling
+    // thread and returns only after all invocations complete.
+    unsafe impl ParallelExecutor for InlineExec {
+        unsafe fn run_indexed(num_tasks: usize, task: unsafe fn(usize, *mut ()), context: *mut ()) {
+            for index in 0..num_tasks {
+                CALLS.fetch_add(1, Ordering::Relaxed);
+                // SAFETY: forwarded from caller with unique `index`.
+                unsafe {
+                    task(index, context);
+                }
+            }
+        }
+    }
+
+    CALLS.store(0, Ordering::Relaxed);
+    brand_scope(|token| {
+        // Contiguous fast path
+        let mut contig = BrandedVecDeque::from_elem(0_usize, 8);
+        contig.partition_for_each_mut_on::<InlineExec, _>(FixedParts::<2>, |start, shard| {
+            for (offset, slot) in shard.iter_mut().enumerate() {
+                *slot = start + offset;
+            }
+        });
+        assert_eq!(CALLS.load(Ordering::Relaxed), 2);
+        let sums =
+            contig.partition_map_on::<InlineExec, _, _, _>(&token, FixedParts::<2>, |_, s| {
+                s.iter().sum::<usize>()
+            });
+        assert_eq!(sums, [6, 22]);
+
+        // Wrapped inline path (<= 32 physical shards)
+        CALLS.store(0, Ordering::Relaxed);
+        let mut wrapped = wrapped_three_three_queue();
+        let lens = wrapped.partition_map_mut_on::<InlineExec, _, _>(FixedParts::<2>, |start, s| {
+            for (offset, slot) in s.iter_mut().enumerate() {
+                *slot = start + offset;
+            }
+            s.len()
+        });
+        assert_eq!(lens, [3, 3]);
+        assert_eq!(CALLS.load(Ordering::Relaxed), 2);
+
+        let visited = AtomicUsize::new(0);
+        wrapped.partition_for_each_on::<InlineExec, _, _>(&token, FixedParts::<2>, |_, s| {
+            visited.fetch_add(s.iter().sum::<usize>(), Ordering::Relaxed);
+        });
+        assert_eq!(visited.load(Ordering::Relaxed), 15);
+
+        // Wrapped heap path (> 32 physical shards: 40 elements with FixedChunk::<1>)
+        CALLS.store(0, Ordering::Relaxed);
+        let mut large_wrapped = BrandedVecDeque::with_capacity(48);
+        large_wrapped.extend(0_usize..40);
+        for _ in 0..20 {
+            large_wrapped.pop_front();
+        }
+        large_wrapped.extend(40_usize..60);
+        assert!(!large_wrapped.as_slices(&token).1.is_empty());
+
+        large_wrapped.partition_for_each_mut_on::<InlineExec, _>(
+            FixedChunk::<1>,
+            |start, shard| {
+                shard[0] = start;
+            },
+        );
+        assert_eq!(CALLS.load(Ordering::Relaxed), 40);
+        let total = large_wrapped
+            .partition_map_on::<InlineExec, _, _, _>(&token, FixedChunk::<1>, |_, shard| shard[0])
+            .into_iter()
+            .sum::<usize>();
+        assert_eq!(total, (0_usize..40).sum::<usize>());
+    });
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn wrapped_deque_partition_chunk_size_max_does_not_overflow() {
+    use melinoe::sync::{FixedChunk, PartitionPlan};
+
+    brand_scope(|token| {
+        let mut deque = wrapped_three_three_queue();
+        let (front, back) = deque.as_slices(&token);
+        assert_eq!(front, &[5, 6, 7]);
+        assert_eq!(back, &[8, 9, 10]);
+
+        let shards = deque.partition_map_with(
+            &token,
+            PartitionPlan::chunk_size(usize::MAX),
+            |start, slice| (start, slice.to_vec()),
+        );
+        assert_eq!(shards, vec![(0, vec![5, 6, 7]), (3, vec![8, 9, 10])]);
+
+        deque.partition_for_each_mut_with(FixedChunk::<{ usize::MAX }>, |start, slice| {
+            for (offset, slot) in slice.iter_mut().enumerate() {
+                *slot = (start + offset) * 10;
+            }
+        });
+        let updated =
+            deque.partition_map_with(&token, FixedChunk::<{ usize::MAX }>, |start, slice| {
+                (start, slice.to_vec())
+            });
+        assert_eq!(updated, vec![(0, vec![0, 10, 20]), (3, vec![30, 40, 50])]);
+    });
+}
+
+#[test]
+fn branded_vec_deque_drain_supports_nth_and_nth_back() {
+    brand_scope(|token| {
+        let mut deque = (0_i32..8).collect::<BrandedVecDeque<_>>();
+        {
+            let mut drain = deque.drain(1..7);
+            assert_eq!(drain.nth(1), Some(2));
+            assert_eq!(drain.nth_back(1), Some(5));
+            assert_eq!(drain.len(), 2);
+            assert_eq!(drain.next(), Some(3));
+            assert_eq!(drain.nth(5), None);
+        }
+        let (front, back) = deque.as_slices(&token);
+        assert_eq!(front, &[0, 7]);
+        assert!(back.is_empty());
+    });
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn branded_vec_deque_drain_nth_back_drops_skipped_and_survives_drop_panic() {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    static DROPS: AtomicUsize = AtomicUsize::new(0);
+
+    struct TrackDrop {
+        id: usize,
+        panic_on_drop: bool,
+    }
+
+    impl Drop for TrackDrop {
+        fn drop(&mut self) {
+            DROPS.fetch_add(1, Ordering::Relaxed);
+            assert!(!self.panic_on_drop, "drop panic at {}", self.id);
+        }
+    }
+
+    DROPS.store(0, Ordering::Relaxed);
+    brand_scope(|token| {
+        let mut deque = (0..6)
+            .map(|id| TrackDrop {
+                id,
+                panic_on_drop: id == 3,
+            })
+            .collect::<BrandedVecDeque<_>>();
+
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut drain = deque.drain(1..5);
+            // Skips ids 4 and 3 (panics while dropping id 3 inside `nth_back`).
+            let _ = drain.nth_back(2);
+        }))
+        .is_err();
+        assert!(panicked);
+        // Drain drop glue cleans up remaining drained elements (ids 1..5 = 4 drops).
+        assert_eq!(DROPS.load(Ordering::Relaxed), 4);
+        let (front, back) = deque.as_slices(&token);
+        let remaining: Vec<usize> = front.iter().chain(back.iter()).map(|v| v.id).collect();
+        assert_eq!(remaining, vec![0, 5]);
+    });
+    assert_eq!(DROPS.load(Ordering::Relaxed), 6);
 }

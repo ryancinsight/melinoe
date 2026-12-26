@@ -241,7 +241,15 @@ static PARALLEL_EXECUTOR: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 /// ```
 #[inline]
 pub fn register_parallel_executor<E: ParallelExecutor + 'static>() {
-    PARALLEL_EXECUTOR.store(Executor::new::<E>().as_ptr(), Ordering::Release);
+    let ptr = Executor::new::<E>().as_ptr();
+    // Relaxed is sound for the redundant-store check: `ptr` is an immutable
+    // `'static` shim function pointer, and the `Release` store below still
+    // publishes transitions while `registered_parallel_executor` loads with
+    // `Acquire`. Avoids an `ldar` acquire fence on weakly ordered targets on
+    // every `initialize()` refresh.
+    if PARALLEL_EXECUTOR.load(Ordering::Relaxed) != ptr {
+        PARALLEL_EXECUTOR.store(ptr, Ordering::Release);
+    }
 }
 
 /// Clear the registered parallel executor, restoring the default scoped-thread
@@ -253,7 +261,12 @@ pub fn register_parallel_executor<E: ParallelExecutor + 'static>() {
 /// driver; later calls use the default path.
 #[inline]
 pub fn clear_parallel_executor() {
-    PARALLEL_EXECUTOR.store(core::ptr::null_mut(), Ordering::Release);
+    // Relaxed matches `register_parallel_executor`: a null slot publishes no
+    // external data, and the `Release` store still synchronizes with `Acquire`
+    // loads in `registered_parallel_executor`.
+    if !PARALLEL_EXECUTOR.load(Ordering::Relaxed).is_null() {
+        PARALLEL_EXECUTOR.store(core::ptr::null_mut(), Ordering::Release);
+    }
 }
 
 #[inline]

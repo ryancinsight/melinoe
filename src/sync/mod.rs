@@ -51,13 +51,15 @@ pub use tokens::{sync_region_scope, thread_local_scope, SyncRegionToken, ThreadL
 mod scoped;
 
 #[cfg(feature = "std")]
-pub use scoped::{
-    clear_parallel_executor, partition_for_each, partition_for_each_available,
-    partition_for_each_with, partition_map, partition_map_available, partition_map_with,
-    partition_read_for_each, partition_read_for_each_available, partition_read_for_each_with,
-    partition_read_map, partition_read_map_available, partition_read_map_with,
-    register_parallel_executor, scope_exclusive, Executor, ParallelExecutor, PartitionPlan,
-};
+pub(crate) use scoped::{drive, drive_for_each, drive_for_each_on, drive_on};
 
 #[cfg(feature = "std")]
-pub(crate) use scoped::drive_partitions;
+pub use scoped::{
+    clear_parallel_executor, partition_for_each, partition_for_each_available,
+    partition_for_each_on, partition_for_each_with, partition_map, partition_map_available,
+    partition_map_on, partition_map_with, partition_read_for_each,
+    partition_read_for_each_available, partition_read_for_each_on, partition_read_for_each_with,
+    partition_read_map, partition_read_map_available, partition_read_map_on,
+    partition_read_map_with, register_parallel_executor, scope_exclusive, AvailableParallelism,
+    Executor, FixedChunk, FixedParts, ParallelExecutor, PartitionPlan, PartitionPolicy,
+};

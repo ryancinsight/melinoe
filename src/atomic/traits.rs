@@ -35,6 +35,14 @@ pub trait Atomic: sealed::Sealed {
         failure: Ordering,
     ) -> Result<Self::Value, Self::Value>;
     #[doc(hidden)]
+    fn atomic_compare_exchange_weak(
+        &self,
+        current: Self::Value,
+        new: Self::Value,
+        success: Ordering,
+        failure: Ordering,
+    ) -> Result<Self::Value, Self::Value>;
+    #[doc(hidden)]
     fn atomic_get_mut(&mut self) -> &mut Self::Value;
     #[doc(hidden)]
     fn atomic_into_inner(self) -> Self::Value;
@@ -108,6 +116,16 @@ macro_rules! impl_atomic_base {
                 failure: Ordering,
             ) -> Result<$value, $value> {
                 self.compare_exchange(current, new, success, failure)
+            }
+            #[inline]
+            fn atomic_compare_exchange_weak(
+                &self,
+                current: $value,
+                new: $value,
+                success: Ordering,
+                failure: Ordering,
+            ) -> Result<$value, $value> {
+                self.compare_exchange_weak(current, new, success, failure)
             }
             #[inline]
             fn atomic_get_mut(&mut self) -> &mut $value {

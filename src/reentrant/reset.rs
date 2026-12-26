@@ -6,13 +6,21 @@ use core::cell::Cell;
 /// acquired and released, shared by both gate types.
 pub(super) struct Reset<'a>(&'a Cell<bool>);
 
+/// Cold constructor for [`Reentered`] so acquisition fast paths stay
+/// straight-line.
+#[cold]
+#[inline(never)]
+pub(super) fn reentered() -> Reentered {
+    Reentered
+}
+
 impl<'a> Reset<'a> {
     /// Arm the gate, returning the clearing guard, or [`Reentered`] if it is
     /// already held.
     #[inline]
     pub(super) fn acquire(active: &'a Cell<bool>) -> Result<Self, Reentered> {
         if active.get() {
-            return Err(Reentered);
+            return Err(reentered());
         }
         active.set(true);
         Ok(Self(active))

@@ -170,3 +170,191 @@ fn par_chunks_is_send_sync() {
     fn assert_send_sync<X: Send + Sync>() {}
     assert_send_sync::<ParChunks<'static, 'static, u64>>();
 }
+
+#[test]
+fn shard_chunks_supports_double_ended_and_fused_iteration() {
+    use core::iter::FusedIterator;
+
+    fn assert_fused<I: FusedIterator>(_: &I) {}
+
+    brand_scope(|_token| {
+        let mut cells: Vec<MelinoeCell<'_, usize>> = (0..10).map(MelinoeCell::new).collect();
+        let mut chunks = WriterShard::new(&mut cells).chunks(3);
+        assert_fused(&chunks);
+        assert_eq!(chunks.len(), 4);
+
+        let tail = chunks.next_back().expect("tail chunk");
+        assert_eq!(tail.as_slice(), &[9]);
+        let head = chunks.next().expect("head chunk");
+        assert_eq!(head.as_slice(), &[0, 1, 2]);
+        let second_back = chunks.next_back().expect("second back chunk");
+        assert_eq!(second_back.as_slice(), &[6, 7, 8]);
+        let remaining = chunks.next().expect("middle chunk");
+        assert_eq!(remaining.as_slice(), &[3, 4, 5]);
+
+        assert!(chunks.next().is_none());
+        assert!(chunks.next_back().is_none());
+        assert!(chunks.next().is_none());
+    });
+}
+
+#[test]
+fn shard_chunks_nth_nth_back_and_fold_match_reference() {
+    brand_scope(|_token| {
+        for len in 0usize..=20 {
+            for chunk in 1usize..=8 {
+                let reference: Vec<Vec<usize>> = (0..len)
+                    .collect::<Vec<_>>()
+                    .chunks(chunk)
+                    .map(<[usize]>::to_vec)
+                    .collect();
+
+                // Verify forward `nth` and exact remaining count / fusion.
+                for n in 0..=(reference.len() + 2) {
+                    let mut cells: Vec<MelinoeCell<'_, usize>> =
+                        (0..len).map(MelinoeCell::new).collect();
+                    let mut iter = WriterShard::new(&mut cells).chunks(chunk);
+                    let got = iter.nth(n).map(|s| s.as_slice().to_vec());
+                    let expected = reference.get(n).cloned();
+                    assert_eq!(got, expected, "nth({n}) len={len} chunk={chunk}");
+                    let rest: Vec<Vec<usize>> = iter.map(|s| s.as_slice().to_vec()).collect();
+                    let expected_rest = if n < reference.len() {
+                        reference[(n + 1)..].to_vec()
+                    } else {
+                        Vec::new()
+                    };
+                    assert_eq!(rest, expected_rest, "nth({n}) rest len={len} chunk={chunk}");
+                }
+
+                // Verify backward `nth_back` and exact remaining count / fusion.
+                for n in 0..=(reference.len() + 2) {
+                    let mut cells: Vec<MelinoeCell<'_, usize>> =
+                        (0..len).map(MelinoeCell::new).collect();
+                    let mut iter = WriterShard::new(&mut cells).chunks(chunk);
+                    let got = iter.nth_back(n).map(|s| s.as_slice().to_vec());
+                    let expected = reference
+                        .len()
+                        .checked_sub(n + 1)
+                        .map(|idx| reference[idx].clone());
+                    assert_eq!(got, expected, "nth_back({n}) len={len} chunk={chunk}");
+                    let rest: Vec<Vec<usize>> = iter.map(|s| s.as_slice().to_vec()).collect();
+                    let expected_rest = reference
+                        .len()
+                        .checked_sub(n + 1)
+                        .map_or_else(Vec::new, |idx| reference[..idx].to_vec());
+                    assert_eq!(
+                        rest, expected_rest,
+                        "nth_back({n}) rest len={len} chunk={chunk}"
+                    );
+                }
+
+                // Verify `nth(usize::MAX)` / `nth_back(usize::MAX)` fuse cleanly.
+                let mut cells: Vec<MelinoeCell<'_, usize>> =
+                    (0..len).map(MelinoeCell::new).collect();
+                let mut fwd = WriterShard::new(&mut cells).chunks(chunk);
+                assert!(fwd.nth(usize::MAX).is_none());
+                assert_eq!(fwd.len(), 0);
+                assert!(fwd.next().is_none());
+
+                let mut bwd = WriterShard::new(&mut cells).chunks(chunk);
+                assert!(bwd.nth_back(usize::MAX).is_none());
+                assert_eq!(bwd.len(), 0);
+                assert!(bwd.next_back().is_none());
+
+                // Verify `fold` and `rfold`.
+                let folded: Vec<Vec<usize>> =
+                    WriterShard::new(&mut cells)
+                        .chunks(chunk)
+                        .fold(Vec::new(), |mut acc, s| {
+                            acc.push(s.as_slice().to_vec());
+                            acc
+                        });
+                assert_eq!(folded, reference, "fold len={len} chunk={chunk}");
+
+                let rfolded: Vec<Vec<usize>> =
+                    WriterShard::new(&mut cells)
+                        .chunks(chunk)
+                        .rfold(Vec::new(), |mut acc, s| {
+                            acc.push(s.as_slice().to_vec());
+                            acc
+                        });
+                let mut rev_ref = reference;
+                rev_ref.reverse();
+                assert_eq!(rfolded, rev_ref, "rfold len={len} chunk={chunk}");
+            }
+        }
+    });
+}
+
+#[test]
+fn shard_chunks_interleaved_front_and_back_skipping_matches_reference() {
+    use std::collections::VecDeque;
+
+    brand_scope(|_token| {
+        for len in 0..=20 {
+            for chunk in 1..=8 {
+                let values: Vec<usize> = (0..len).collect();
+                let mut cells: Vec<MelinoeCell<'_, usize>> =
+                    values.iter().copied().map(MelinoeCell::new).collect();
+                let mut iter = WriterShard::new(&mut cells).chunks(chunk);
+                let mut expected: VecDeque<Vec<usize>> =
+                    values.chunks(chunk).map(<[usize]>::to_vec).collect();
+
+                // Deterministic mix of front/back `next` and `nth` operations.
+                let mut step = 0usize;
+                while !expected.is_empty() {
+                    assert_eq!(
+                        iter.len(),
+                        expected.len(),
+                        "len={len} chunk={chunk} step={step}"
+                    );
+                    assert_eq!(iter.size_hint(), (expected.len(), Some(expected.len())));
+                    match step % 4 {
+                        0 => {
+                            assert_eq!(
+                                iter.next().map(|s| s.as_slice().to_vec()),
+                                expected.pop_front()
+                            );
+                        }
+                        1 => {
+                            assert_eq!(
+                                iter.next_back().map(|s| s.as_slice().to_vec()),
+                                expected.pop_back()
+                            );
+                        }
+                        2 => {
+                            let n = (step / 4) % 3;
+                            let exp = if n < expected.len() {
+                                for _ in 0..n {
+                                    expected.pop_front();
+                                }
+                                expected.pop_front()
+                            } else {
+                                expected.clear();
+                                None
+                            };
+                            assert_eq!(iter.nth(n).map(|s| s.as_slice().to_vec()), exp);
+                        }
+                        _ => {
+                            let n = (step / 4) % 3;
+                            let exp = if n < expected.len() {
+                                for _ in 0..n {
+                                    expected.pop_back();
+                                }
+                                expected.pop_back()
+                            } else {
+                                expected.clear();
+                                None
+                            };
+                            assert_eq!(iter.nth_back(n).map(|s| s.as_slice().to_vec()), exp);
+                        }
+                    }
+                    step += 1;
+                }
+                assert_eq!(iter.len(), 0);
+                assert!(iter.next().is_none());
+                assert!(iter.next_back().is_none());
+            }
+        }
+    });
+}

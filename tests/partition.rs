@@ -641,6 +641,288 @@ mod concurrent {
         assert!(matches!(PLAN_CHUNK, PartitionPlan::ChunkSize(_)));
         assert!(matches!(PLAN_AVAIL, PartitionPlan::AvailableParallelism));
     }
+
+    #[test]
+    fn single_chunk_runs_inline_without_entering_registered_executor() {
+        let _guard = ExecutorTestGuard::acquire();
+        EXECUTED_TASKS.store(0, Ordering::SeqCst);
+        register_parallel_executor::<Deterministic>();
+
+        brand_scope(|token| {
+            let mut cells: Vec<MelinoeCell<'_, usize>> =
+                (0..8).map(|_| MelinoeCell::new(0)).collect();
+
+            let lens = partition_map(&mut cells, 1, |start, mut shard| {
+                for (offset, slot) in shard.iter_mut().enumerate() {
+                    *slot = start + offset;
+                }
+                shard.len()
+            });
+
+            assert_eq!(EXECUTED_TASKS.load(Ordering::SeqCst), 0);
+            assert_eq!(lens, vec![8]);
+            let snap = token.share();
+            for (index, cell) in cells.iter().enumerate() {
+                assert_eq!(*cell.borrow(snap), index);
+            }
+
+            let read_sum = melinoe::sync::partition_read_map_with(
+                &[1_usize, 2, 3, 4],
+                PartitionPlan::chunk_size(16),
+                |_start, shard| shard.iter().sum::<usize>(),
+            );
+            assert_eq!(EXECUTED_TASKS.load(Ordering::SeqCst), 0);
+            assert_eq!(read_sum, vec![10]);
+        });
+    }
+
+    #[test]
+    fn custom_executor_panic_safety_without_needs_drop() {
+        let _guard = ExecutorTestGuard::acquire();
+        register_parallel_executor::<Deterministic>();
+
+        let mut cells: Vec<MelinoeCell<'_, usize>> = (0..4).map(|_| MelinoeCell::new(0)).collect();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            partition_map_with(
+                &mut cells,
+                PartitionPlan::chunk_size(1),
+                |index, _shard| -> usize {
+                    assert!(index != 1, "No-drop task 1 failed");
+                    index
+                },
+            );
+        }));
+
+        let payload = result.expect_err("no-drop partition task 1 must propagate its panic");
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&"No-drop task 1 failed")
+        );
+    }
+
+    #[test]
+    fn monomorphized_partition_policies_match_runtime_plan() {
+        use melinoe::sync::{AvailableParallelism, FixedChunk, FixedParts, PartitionPolicy};
+
+        assert_eq!(FixedParts::<0>.chunk_len_for(9), 9);
+        assert_eq!(FixedParts::<4>.chunk_len_for(10), 3);
+        assert_eq!(FixedChunk::<0>.chunk_len_for(9), 1);
+        assert_eq!(FixedChunk::<4>.chunk_len_for(10), 4);
+        assert_eq!(
+            AvailableParallelism.chunk_len_for(257),
+            PartitionPlan::available_parallelism().chunk_len_for(257)
+        );
+
+        let _guard = ExecutorTestGuard::acquire();
+        brand_scope(|token| {
+            let mut cells: Vec<MelinoeCell<'_, usize>> =
+                (0..10).map(|_| MelinoeCell::new(0)).collect();
+            let lens = partition_map_with(&mut cells, FixedChunk::<4>, |start, mut shard| {
+                for (offset, slot) in shard.iter_mut().enumerate() {
+                    *slot = start + offset;
+                }
+                shard.len()
+            });
+            assert_eq!(lens, vec![4, 4, 2]);
+            let snap = token.share();
+            let seen: Vec<usize> = cells.iter().map(|c| *c.borrow(snap)).collect();
+            assert_eq!(seen, (0..10).collect::<Vec<_>>());
+        });
+    }
+
+    #[test]
+    fn static_executor_dispatch_runs_without_global_registration() {
+        let _guard = ExecutorTestGuard::acquire();
+        EXECUTED_TASKS.store(0, Ordering::SeqCst);
+
+        brand_scope(|token| {
+            let mut cells: Vec<MelinoeCell<'_, usize>> =
+                (0..12).map(|_| MelinoeCell::new(0)).collect();
+            let lens = melinoe::sync::partition_map_on::<Deterministic, _, _, _>(
+                &mut cells,
+                melinoe::sync::FixedParts::<3>,
+                |start, mut shard| {
+                    for (offset, slot) in shard.iter_mut().enumerate() {
+                        *slot = start + offset;
+                    }
+                    shard.len()
+                },
+            );
+            assert_eq!(EXECUTED_TASKS.load(Ordering::SeqCst), 3);
+            assert_eq!(lens, vec![4, 4, 4]);
+            let snap = token.share();
+            for (index, cell) in cells.iter().enumerate() {
+                assert_eq!(*cell.borrow(snap), index);
+            }
+
+            let data: Vec<usize> = (0..12).collect();
+            let sums = melinoe::sync::partition_read_map_on::<Deterministic, _, _, _>(
+                &data,
+                melinoe::sync::FixedChunk::<4>,
+                |_start, shard| shard.iter().sum::<usize>(),
+            );
+            assert_eq!(sums, vec![6, 22, 38]);
+            assert_eq!(EXECUTED_TASKS.load(Ordering::SeqCst), 3);
+
+            // Single-chunk fast path bypasses even the static executor.
+            EXECUTED_TASKS.store(0, Ordering::SeqCst);
+            let single = melinoe::sync::partition_read_map_on::<Deterministic, _, _, _>(
+                &data,
+                melinoe::sync::FixedParts::<1>,
+                |_start, shard| shard.iter().sum::<usize>(),
+            );
+            assert_eq!(single, vec![66]);
+            assert_eq!(EXECUTED_TASKS.load(Ordering::SeqCst), 0);
+        });
+    }
+
+    #[test]
+    fn for_each_variants_cover_single_multi_static_and_panics() {
+        let _guard = ExecutorTestGuard::acquire();
+        EXECUTED_TASKS.store(0, Ordering::SeqCst);
+
+        brand_scope(|token| {
+            let mut cells: Vec<MelinoeCell<'_, usize>> =
+                (0..12).map(|_| MelinoeCell::new(0)).collect();
+
+            // Single-chunk fast path runs inline without invoking the static executor.
+            melinoe::sync::partition_for_each_on::<Deterministic, _, _>(
+                &mut cells,
+                melinoe::sync::FixedParts::<1>,
+                |start, mut shard| {
+                    for (offset, slot) in shard.iter_mut().enumerate() {
+                        *slot = start + offset + 1;
+                    }
+                },
+            );
+            assert_eq!(EXECUTED_TASKS.load(Ordering::SeqCst), 0);
+
+            // Multi-chunk static executor path.
+            melinoe::sync::partition_for_each_on::<Deterministic, _, _>(
+                &mut cells,
+                melinoe::sync::FixedParts::<3>,
+                |start, mut shard| {
+                    for (offset, slot) in shard.iter_mut().enumerate() {
+                        *slot = start + offset;
+                    }
+                },
+            );
+            assert_eq!(EXECUTED_TASKS.load(Ordering::SeqCst), 3);
+
+            let snap = token.share();
+            for (index, cell) in cells.iter().enumerate() {
+                assert_eq!(*cell.borrow(snap), index);
+            }
+
+            // Read-side single-chunk and multi-chunk paths.
+            let data: Vec<usize> = (0..12).collect();
+            let sum = AtomicUsize::new(0);
+            EXECUTED_TASKS.store(0, Ordering::SeqCst);
+            melinoe::sync::partition_read_for_each_on::<Deterministic, _, _>(
+                &data,
+                melinoe::sync::FixedParts::<1>,
+                |_start, shard| {
+                    sum.fetch_add(shard.iter().sum::<usize>(), Ordering::Relaxed);
+                },
+            );
+            assert_eq!(sum.load(Ordering::Relaxed), 66);
+            assert_eq!(EXECUTED_TASKS.load(Ordering::SeqCst), 0);
+
+            sum.store(0, Ordering::Relaxed);
+            melinoe::sync::partition_read_for_each_on::<Deterministic, _, _>(
+                &data,
+                melinoe::sync::FixedChunk::<4>,
+                |_start, shard| {
+                    sum.fetch_add(shard.iter().sum::<usize>(), Ordering::Relaxed);
+                },
+            );
+            assert_eq!(sum.load(Ordering::Relaxed), 66);
+            assert_eq!(EXECUTED_TASKS.load(Ordering::SeqCst), 3);
+
+            // Panic propagation through both scoped-thread fallback and static executor.
+            let fallback_panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                melinoe::sync::partition_read_for_each_with(
+                    &data,
+                    melinoe::sync::FixedParts::<3>,
+                    |start, _shard| {
+                        assert_ne!(start, 4, "for_each fallback panic");
+                    },
+                );
+            }));
+            assert!(fallback_panic.is_err());
+
+            let static_panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                melinoe::sync::partition_for_each_on::<Deterministic, _, _>(
+                    &mut cells,
+                    melinoe::sync::FixedParts::<3>,
+                    |start, _shard| {
+                        assert_ne!(start, 4, "for_each static panic");
+                    },
+                );
+            }));
+            assert!(static_panic.is_err());
+        });
+    }
+
+    #[test]
+    fn empty_slices_short_circuit_all_drivers_before_executor() {
+        let _guard = ExecutorTestGuard::acquire();
+        EXECUTED_TASKS.store(0, Ordering::SeqCst);
+        register_parallel_executor::<Deterministic>();
+
+        let mut empty_cells: [MelinoeCell<'_, usize>; 0] = [];
+        let empty_data: [usize; 0] = [];
+
+        assert!(melinoe::sync::partition_map_with(
+            &mut empty_cells,
+            melinoe::sync::AvailableParallelism,
+            |_, _| -> usize { panic!("must not run") },
+        )
+        .is_empty());
+        assert!(melinoe::sync::partition_map_on::<Deterministic, _, _, _>(
+            &mut empty_cells,
+            melinoe::sync::FixedParts::<0>,
+            |_, _| -> usize { panic!("must not run") },
+        )
+        .is_empty());
+        melinoe::sync::partition_for_each_with(
+            &mut empty_cells,
+            melinoe::sync::FixedChunk::<0>,
+            |_, _| panic!("must not run"),
+        );
+        melinoe::sync::partition_for_each_on::<Deterministic, _, _>(
+            &mut empty_cells,
+            melinoe::sync::AvailableParallelism,
+            |_, _| panic!("must not run"),
+        );
+
+        assert!(melinoe::sync::partition_read_map_with(
+            &empty_data,
+            melinoe::sync::AvailableParallelism,
+            |_, _| -> usize { panic!("must not run") },
+        )
+        .is_empty());
+        assert!(
+            melinoe::sync::partition_read_map_on::<Deterministic, _, _, _>(
+                &empty_data,
+                melinoe::sync::FixedChunk::<0>,
+                |_, _| -> usize { panic!("must not run") },
+            )
+            .is_empty()
+        );
+        melinoe::sync::partition_read_for_each_with(
+            &empty_data,
+            melinoe::sync::FixedParts::<0>,
+            |_, _| panic!("must not run"),
+        );
+        melinoe::sync::partition_read_for_each_on::<Deterministic, _, _>(
+            &empty_data,
+            melinoe::sync::AvailableParallelism,
+            |_, _| panic!("must not run"),
+        );
+
+        assert_eq!(EXECUTED_TASKS.load(Ordering::SeqCst), 0);
+    }
 }
 
 // ── Property-based partition correctness: disjoint, complete coverage ──

@@ -145,7 +145,7 @@ impl<'a, 'brand, T> WriterShard<'a, 'brand, T> {
     #[inline]
     pub fn chunks(self, chunk_size: usize) -> ShardChunks<'a, 'brand, T> {
         ShardChunks {
-            rest: Some(self.cells),
+            rest: self.cells,
             chunk: chunk_size.max(1),
         }
     }
