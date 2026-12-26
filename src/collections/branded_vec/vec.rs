@@ -44,9 +44,25 @@ impl<'brand, T> BrandedVec<'brand, T> {
     where
         F: FnMut(usize) -> T,
     {
-        let mut values = Self::with_capacity(len);
-        values.extend((0..len).map(&mut generate));
-        values
+        Self {
+            cells: (0..len)
+                .map(|index| MelinoeCell::new(generate(index)))
+                .collect(),
+        }
+    }
+
+    /// Create a branded vector containing `len` clones of `value`.
+    ///
+    /// Delegates to `vec![value; len]` before wrapping in place so zero-valued
+    /// elements can take the allocator's zeroed-page fast path without eagerly
+    /// faulting every page.
+    #[inline]
+    #[must_use]
+    pub fn from_elem(value: T, len: usize) -> Self
+    where
+        T: Clone,
+    {
+        Self::from(alloc::vec![value; len])
     }
 
     /// Return the number of values in the vector.
@@ -105,9 +121,9 @@ impl<'brand, T> FromIterator<T> for BrandedVec<'brand, T> {
     where
         I: IntoIterator<Item = T>,
     {
-        let mut values = Self::new();
-        values.extend(iter);
-        values
+        Self {
+            cells: iter.into_iter().map(MelinoeCell::new).collect(),
+        }
     }
 }
 
@@ -124,6 +140,13 @@ impl<'brand, T> From<Vec<T>> for BrandedVec<'brand, T> {
                 cells: Vec::from_raw_parts(ptr, values.len(), values.capacity()),
             }
         }
+    }
+}
+
+impl<'brand, T> From<alloc::boxed::Box<[T]>> for BrandedVec<'brand, T> {
+    #[inline]
+    fn from(values: alloc::boxed::Box<[T]>) -> Self {
+        Self::from(values.into_vec())
     }
 }
 

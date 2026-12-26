@@ -56,3 +56,64 @@ fn get_and_clear_inspect_and_invalidate_cache() {
     cached_value::clear();
     assert_eq!(cached_value::get(), None);
 }
+
+melinoe::thread_cached! {
+    /// Per-thread const-initialized test counter.
+    pub mod initialized_value: usize = 5;
+}
+
+#[test]
+fn const_initialized_supports_get_set_replace_update_reset() {
+    initialized_value::reset();
+    assert_eq!(initialized_value::get(), 5);
+
+    initialized_value::set(12);
+    assert_eq!(initialized_value::get(), 12);
+
+    assert_eq!(initialized_value::replace(20), 12);
+    assert_eq!(initialized_value::get(), 20);
+
+    assert_eq!(initialized_value::update(|v| v + 7), 20);
+    assert_eq!(initialized_value::get(), 27);
+
+    let mut calls = 0_usize;
+    let next = initialized_value::update_and_get(|v| {
+        calls += 1;
+        v * 2 + 1
+    });
+    assert_eq!(calls, 1);
+    assert_eq!(next, 55);
+    assert_eq!(initialized_value::get(), 55);
+
+    initialized_value::reset();
+    assert_eq!(initialized_value::get(), 5);
+}
+
+#[test]
+fn const_initialized_update_and_get_is_isolated_per_thread() {
+    initialized_value::set(100);
+    let other = std::thread::spawn(|| {
+        let first = initialized_value::update_and_get(|v| v + 10);
+        let second = initialized_value::update_and_get(|v| v * 3);
+        (first, second, initialized_value::get())
+    })
+    .join()
+    .expect("invariant: spawned test thread completes");
+    assert_eq!(other, (15, 45, 45));
+    assert_eq!(initialized_value::get(), 100);
+}
+
+#[test]
+fn const_initialized_is_isolated_per_thread() {
+    initialized_value::set(100);
+    let other = std::thread::spawn(|| {
+        let start = initialized_value::get();
+        let prev = initialized_value::update(|v| v + 10);
+        let after = initialized_value::get();
+        (start, prev, after)
+    })
+    .join()
+    .expect("invariant: spawned test thread completes");
+    assert_eq!(other, (5, 5, 15));
+    assert_eq!(initialized_value::get(), 100);
+}

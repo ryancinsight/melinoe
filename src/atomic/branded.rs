@@ -164,6 +164,17 @@ impl<'brand, A: Atomic> BrandedAtomic<'brand, A> {
         unsafe { &mut *core::ptr::from_mut(atomic).cast::<Self>() }
     }
 
+    /// Reborrow an exclusive slice of atomics as a slice of branded atomics, in
+    /// place — zero-copy.
+    #[inline]
+    #[must_use]
+    pub fn from_mut_slice(atomics: &mut [A]) -> &mut [Self] {
+        // SAFETY: `Self` is `#[repr(transparent)]` over `A`, so `[A]` and
+        // `[Self]` share the exact same layout. The unique `&mut [A]` becomes
+        // a unique `&mut [Self]`, preserving fat-pointer length metadata.
+        unsafe { &mut *(core::ptr::from_mut(atomics) as *mut [Self]) }
+    }
+
     /// View the underlying atomic in the shared phase, gated by a read permit.
     ///
     /// This is a zero-copy interop boundary for code that already expects a
@@ -176,6 +187,65 @@ impl<'brand, A: Atomic> BrandedAtomic<'brand, A> {
         P: ReadPermit<'brand> + 'a,
     {
         &self.inner
+    }
+
+    /// View a slice of branded atomics as a slice of underlying atomics in the
+    /// shared phase — zero-copy.
+    #[inline]
+    #[must_use]
+    pub fn as_atomic_slice<'a, P>(cells: &'a [Self], _permit: P) -> &'a [A]
+    where
+        P: ReadPermit<'brand> + 'a,
+    {
+        // SAFETY: `Self` is `#[repr(transparent)]` over `A`, so `[Self]` and
+        // `[A]` share exact layout and length metadata. The live `ReadPermit`
+        // prevents any overlapping plain exclusive phase for `'a`.
+        unsafe { &*(core::ptr::from_ref(cells) as *const [A]) }
+    }
+
+    /// View a slice of branded atomics as a plain mutable value slice in the
+    /// exclusive phase — zero-copy, no atomic instructions.
+    #[expect(
+        clippy::mut_from_ref,
+        reason = "exclusivity is supplied by the WritePermit (a &mut borrow of the brand's unique token), not by the &[Self] slice reference — the GhostCell interior-mutability pattern"
+    )]
+    #[inline]
+    #[must_use]
+    pub fn as_mut_value_slice<'a, P>(cells: &'a [Self], _permit: P) -> &'a mut [A::Value]
+    where
+        P: WritePermit<'brand> + 'a,
+    {
+        const {
+            assert!(
+                core::mem::size_of::<Self>() == core::mem::size_of::<A::Value>()
+                    && core::mem::align_of::<Self>() >= core::mem::align_of::<A::Value>(),
+                "BrandedAtomic layout must match its underlying value"
+            );
+        }
+        // SAFETY: the compile-time assertion above guarantees `[Self]` and
+        // `[A::Value]` share element stride and compatible alignment. Casting
+        // through `UnsafeCell<[A::Value]>` preserves whole-slice
+        // interior-mutability provenance, and the live `WritePermit` guarantees
+        // no concurrent read/write/atomic access for `'a`.
+        let uc = core::ptr::from_ref(cells) as *const core::cell::UnsafeCell<[A::Value]>;
+        unsafe { &mut *(*uc).get() }
+    }
+
+    /// View an exclusively owned slice of branded atomics as a plain mutable
+    /// value slice — zero-copy, no permit and no atomic instructions.
+    #[inline]
+    #[must_use]
+    pub fn get_mut_slice(cells: &mut [Self]) -> &mut [A::Value] {
+        const {
+            assert!(
+                core::mem::size_of::<Self>() == core::mem::size_of::<A::Value>()
+                    && core::mem::align_of::<Self>() >= core::mem::align_of::<A::Value>(),
+                "BrandedAtomic layout must match its underlying value"
+            );
+        }
+        // SAFETY: unique `&mut [Self]` ownership forbids all aliasing access;
+        // the compile-time assertion guarantees identical stride and alignment.
+        unsafe { &mut *(core::ptr::from_mut(cells) as *mut [A::Value]) }
     }
 
     /// View the underlying atomic through unique ownership of the wrapper.
@@ -280,6 +350,26 @@ impl<'brand, A: Atomic> BrandedAtomic<'brand, A> {
     }
 
     #[inline]
+    fn compare_exchange_weak_ordered<Success, Failure>(
+        &self,
+        current: A::Value,
+        new: A::Value,
+        success: Success,
+        failure: Failure,
+    ) -> Result<A::Value, A::Value>
+    where
+        Success: OrderingSource,
+        Failure: OrderingSource,
+    {
+        self.inner.atomic_compare_exchange_weak(
+            current,
+            new,
+            success.rmw_order(),
+            failure.failure_order(),
+        )
+    }
+
+    #[inline]
     fn fetch_update_ordered<SetOrder, FetchOrder, F>(
         &self,
         set_order: SetOrder,
@@ -357,6 +447,32 @@ impl<'brand, A: Atomic> BrandedAtomic<'brand, A> {
         bounds: ();
         ret: Result<A::Value, A::Value>;
         body: compare_exchange_ordered(current, new, success, failure)
+    }
+
+    order_pair! {
+        /// Weak atomic compare-and-exchange. Requires a [`ReadPermit`] for `'brand`.
+        ///
+        /// May spuriously fail on LL/SC architectures; prefer inside retry loops.
+        ///
+        /// # Errors
+        ///
+        /// Returns `Err(current)` if the stored value did not equal `current`
+        /// or on spurious failure.
+        fn compare_exchange_weak;
+        /// Weak atomic compare-and-exchange using a compile-time ZST ordering policy.
+        ///
+        /// # Errors
+        ///
+        /// Returns `Err(current)` if the stored value did not equal `current`
+        /// or on spurious failure.
+        fn compare_exchange_weak_with;
+        before: (current: A::Value, new: A::Value);
+        orders: (success, failure);
+        after: ();
+        generics: ();
+        bounds: ();
+        ret: Result<A::Value, A::Value>;
+        body: compare_exchange_weak_ordered(current, new, success, failure)
     }
 
     order_pair! {

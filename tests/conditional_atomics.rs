@@ -207,3 +207,69 @@ fn test_new_branded_atomic_operations() {
         assert!(!flag.load(snap, Ordering::Relaxed));
     });
 }
+
+#[test]
+fn compare_exchange_weak_and_from_mut_slice() {
+    use core::sync::atomic::AtomicU64;
+
+    let mut raw = [AtomicU64::new(10), AtomicU64::new(20)];
+    brand_scope(|mut token| {
+        let branded: &mut [BrandedAtomic<'_, AtomicU64>] = BrandedAtomic::from_mut_slice(&mut raw);
+        assert_eq!(branded.len(), 2);
+        branded[0].store_exclusive(11, &mut token);
+        assert_eq!(branded[1].load_exclusive(&mut token), 20);
+
+        let snap = token.share();
+        let mut cur = 11;
+        while let Err(actual) =
+            branded[0].compare_exchange_weak(cur, 15, Ordering::AcqRel, Ordering::Acquire, snap)
+        {
+            cur = actual;
+        }
+        assert_eq!(branded[0].load_with(snap, Relaxed), 15);
+
+        let mut cur2 = 20;
+        while let Err(actual) = branded[1].compare_exchange_weak_with(cur2, 25, snap, Relaxed) {
+            cur2 = actual;
+        }
+        assert_eq!(branded[1].load_with(snap, Relaxed), 25);
+        assert_eq!(
+            branded[1].compare_exchange_weak_with(20, 99, snap, Relaxed),
+            Err(25)
+        );
+    });
+    assert_eq!(raw[0].load(Ordering::Relaxed), 15);
+    assert_eq!(raw[1].load(Ordering::Relaxed), 25);
+}
+
+#[test]
+fn slice_phase_transitions_preserve_pointer_identity() {
+    use core::sync::atomic::AtomicU64;
+
+    brand_scope(|mut token| {
+        let mut cells: [BrandedAtomic<'_, AtomicU64>; 4] =
+            core::array::from_fn(|i| BrandedAtomic::new(i as u64));
+        let base_ptr = cells.as_ptr().cast::<u64>();
+
+        {
+            let values = BrandedAtomic::get_mut_slice(&mut cells);
+            assert_eq!(values.as_ptr(), base_ptr);
+            values.fill(10);
+        }
+
+        {
+            let values = BrandedAtomic::as_mut_value_slice(&cells, &mut token);
+            assert_eq!(values.as_ptr(), base_ptr);
+            for (idx, slot) in values.iter_mut().enumerate() {
+                *slot += idx as u64;
+            }
+        }
+
+        let snap = token.share();
+        let atomics = BrandedAtomic::as_atomic_slice(&cells, snap);
+        assert_eq!(atomics.as_ptr().cast::<u64>(), base_ptr);
+        assert_eq!(atomics[0].fetch_add(5, Ordering::Relaxed), 10);
+        let observed: [u64; 4] = core::array::from_fn(|i| atomics[i].load(Ordering::Relaxed));
+        assert_eq!(observed, [15, 11, 12, 13]);
+    });
+}

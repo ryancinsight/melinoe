@@ -8,16 +8,14 @@
 
 extern crate alloc;
 
-use alloc::collections::VecDeque;
-
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
 use melinoe::brand_scope;
 use melinoe::collections::BrandedVecDeque;
 #[cfg(feature = "std")]
 use melinoe::sync::PartitionPlan;
 
-fn wrapped_values() -> VecDeque<u64> {
-    let mut values = VecDeque::with_capacity(4096);
+fn wrapped_values<'brand>() -> BrandedVecDeque<'brand, u64> {
+    let mut values = BrandedVecDeque::with_capacity(4096);
     values.extend(0_u64..3072);
     for _ in 0..2048 {
         black_box(values.pop_front());
@@ -47,7 +45,7 @@ fn branded_wrapped_slice_sum(c: &mut Criterion) {
     c.bench_function("branded_deque/wrapped_slice_sum_4096", |b| {
         b.iter(|| {
             brand_scope(|token| {
-                let values = BrandedVecDeque::from(wrapped_values());
+                let values = wrapped_values();
                 let (front, back) = values.as_slices(&token);
                 let sum = front
                     .iter()
@@ -65,7 +63,7 @@ fn branded_partition_fill(c: &mut Criterion) {
     c.bench_function("branded_deque/partition_fill_4096", |b| {
         b.iter(|| {
             brand_scope(|token| {
-                let mut values = BrandedVecDeque::from(wrapped_values());
+                let mut values = wrapped_values();
                 values.partition_for_each_mut_with(
                     PartitionPlan::chunk_size(512),
                     |start, shard| {
@@ -86,7 +84,7 @@ fn branded_partition_sum(c: &mut Criterion) {
     c.bench_function("branded_deque/partition_sum_4096", |b| {
         b.iter(|| {
             brand_scope(|token| {
-                let values = BrandedVecDeque::from(wrapped_values());
+                let values = wrapped_values();
                 let sums = values.partition_map_with(
                     &token,
                     PartitionPlan::chunk_size(512),
@@ -103,7 +101,7 @@ fn partition_existing_queue(c: &mut Criterion) {
     brand_scope(|token| {
         let tiny = [7_u64, 11, 19].into_iter().collect::<BrandedVecDeque<_>>();
         let contiguous = (0_u64..4096).collect::<BrandedVecDeque<_>>();
-        let wrapped = BrandedVecDeque::from(wrapped_values());
+        let wrapped = wrapped_values();
         assert!(!wrapped.as_slices(&token).1.is_empty());
 
         for (name, queue, plan) in [

@@ -135,11 +135,24 @@ macro_rules! branded_guard {
             }
         }
 
+        impl<'a, 'brand, T: ?Sized> AsRef<T> for $name<'a, 'brand, T> {
+            #[inline]
+            fn as_ref(&self) -> &T {
+                self.value
+            }
+        }
+
         branded_guard!(@deref_mut $deref_mut, $name);
 
         impl<'a, 'brand, T: ?Sized + fmt::Debug> fmt::Debug for $name<'a, 'brand, T> {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 fmt::Debug::fmt(self.value, f)
+            }
+        }
+
+        impl<'a, 'brand, T: ?Sized + fmt::Display> fmt::Display for $name<'a, 'brand, T> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                fmt::Display::fmt(self.value, f)
             }
         }
     };
@@ -150,6 +163,13 @@ macro_rules! branded_guard {
         impl<'a, 'brand, T: ?Sized> DerefMut for $name<'a, 'brand, T> {
             #[inline]
             fn deref_mut(&mut self) -> &mut T {
+                self.value
+            }
+        }
+
+        impl<'a, 'brand, T: ?Sized> AsMut<T> for $name<'a, 'brand, T> {
+            #[inline]
+            fn as_mut(&mut self) -> &mut T {
                 self.value
             }
         }
@@ -263,5 +283,68 @@ branded_guard! {
         /// is the caller's `f` contract — exactly as in the standard library — and is
         /// what makes the two simultaneous `&mut` projections sound; both inherit the
         /// brand and the original exclusive window.
+    }
+}
+
+impl<'a, 'brand, T: ?Sized> MelinoeRef<'a, 'brand, T> {
+    /// Duplicate a shared branded guard without cloning the underlying `T`.
+    ///
+    /// Provided as an associated function rather than `impl Clone` so
+    /// `guard.clone()` keeps auto-derefing to `T::clone()` (matching
+    /// [`core::cell::Ref::clone`]).
+    #[inline]
+    #[must_use]
+    pub const fn clone(orig: &Self) -> Self {
+        Self {
+            value: orig.value,
+            _brand: PhantomData,
+        }
+    }
+
+    /// Fallibly project a shared branded guard onto a sub-component, returning
+    /// the original guard intact if `f` returns `None`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err(orig)` when `f` returns `None`.
+    #[inline]
+    pub fn filter_map<U: ?Sized, F>(orig: Self, f: F) -> Result<MelinoeRef<'a, 'brand, U>, Self>
+    where
+        F: FnOnce(&'a T) -> Option<&'a U>,
+    {
+        match f(orig.value) {
+            Some(projected) => Ok(MelinoeRef::new(projected)),
+            None => Err(orig),
+        }
+    }
+}
+
+impl<'a, 'brand, T: ?Sized> MelinoeMut<'a, 'brand, T> {
+    /// Fallibly project an exclusive branded guard onto a sub-component,
+    /// returning the original guard intact if `f` returns `None`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err(orig)` when `f` returns `None`.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "matches core::cell::RefMut::filter_map; orig's exclusive &'a mut T is consumed via ptr"
+    )]
+    #[inline]
+    pub fn filter_map<U: ?Sized, F>(orig: Self, f: F) -> Result<MelinoeMut<'a, 'brand, U>, Self>
+    where
+        F: FnOnce(&'a mut T) -> Option<&'a mut U>,
+    {
+        let ptr = core::ptr::from_mut(orig.value);
+        // SAFETY: `ptr` comes from the unique `&'a mut T` carried by `orig`.
+        // On `Some(projected)`, the returned guard owns the derived `'a`
+        // borrow and `ptr` is never touched again. On `None`, the temporary
+        // `&mut *ptr` borrow passed to `f` has ended with no derived reference
+        // returned, so re-forming `&'a mut *ptr` preserves exclusivity under
+        // Stacked and Tree Borrows.
+        match f(unsafe { &mut *ptr }) {
+            Some(projected) => Ok(MelinoeMut::new(projected)),
+            None => Err(MelinoeMut::new(unsafe { &mut *ptr })),
+        }
     }
 }

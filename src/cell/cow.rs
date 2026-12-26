@@ -79,13 +79,19 @@ impl RetainDecision {
 /// storage regardless of the policy. The helper lives beside [`CowPolicy`] so
 /// segmented collection adapters share the same ownership decision.
 #[inline]
-pub(crate) fn cow_from_segments<'a, T, C>(first: &'a [T], second: &[T], _policy: C) -> Cow<'a, [T]>
+pub(crate) fn cow_from_segments<'a, T, C>(
+    first: &'a [T],
+    second: &'a [T],
+    _policy: C,
+) -> Cow<'a, [T]>
 where
     T: Clone,
     C: CowPolicy,
 {
     if second.is_empty() {
         C::cow(first)
+    } else if first.is_empty() {
+        C::cow(second)
     } else {
         let mut values = alloc::vec::Vec::with_capacity(first.len() + second.len());
         values.extend_from_slice(first);

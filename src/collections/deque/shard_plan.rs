@@ -1,7 +1,9 @@
 //! Indexed partitioning of the two physical slices in a deque.
 
 use crate::region::{partition_count, partition_range};
-use crate::sync::{drive_partitions, PartitionPlan};
+use crate::sync::{
+    drive, drive_for_each, drive_for_each_on, drive_on, ParallelExecutor, PartitionPolicy,
+};
 use alloc::vec::Vec;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,7 +30,11 @@ pub(super) struct DequeShardPlan {
 }
 
 impl DequeShardPlan {
-    pub(super) fn from_lengths(front_len: usize, back_len: usize, plan: PartitionPlan) -> Self {
+    pub(super) fn from_lengths(
+        front_len: usize,
+        back_len: usize,
+        plan: impl PartitionPolicy,
+    ) -> Self {
         let total_len = front_len + back_len;
         let chunk_len = plan.chunk_len_for(total_len).max(1);
         let split = back_len != 0 && front_len % chunk_len != 0;
@@ -83,7 +89,54 @@ impl DequeShardPlan {
         if self.shard_count == 0 {
             return Vec::new();
         }
-        drive_partitions(self.shard_count, |index| f(self.shard(index)))
+        drive(self.shard_count, |index| f(self.shard(index)))
+    }
+
+    #[inline]
+    pub(super) fn map_on<E, R, F>(&self, f: F) -> Vec<R>
+    where
+        E: ParallelExecutor,
+        R: Send,
+        F: Fn(DequeShard) -> R + Sync,
+    {
+        if self.shard_count == 0 {
+            return Vec::new();
+        }
+        drive_on::<E, _, _>(self.shard_count, |index| f(self.shard(index)))
+    }
+
+    #[inline]
+    pub(super) fn for_each<F>(&self, f: F)
+    where
+        F: Fn(DequeShard) + Sync,
+    {
+        if self.shard_count == 0 {
+            return;
+        }
+        drive_for_each(self.shard_count, |index| f(self.shard(index)));
+    }
+
+    #[inline]
+    pub(super) fn for_each_on<E, F>(&self, f: F)
+    where
+        E: ParallelExecutor,
+        F: Fn(DequeShard) + Sync,
+    {
+        if self.shard_count == 0 {
+            return;
+        }
+        drive_for_each_on::<E, _>(self.shard_count, |index| f(self.shard(index)));
+    }
+}
+
+impl DequeShard {
+    #[inline]
+    pub(super) fn read_slice<'a, T>(self, front: &'a [T], back: &'a [T]) -> &'a [T] {
+        let values = match self.segment {
+            DequeSegment::Front => front,
+            DequeSegment::Back => back,
+        };
+        &values[self.offset..self.offset + self.len]
     }
 }
 

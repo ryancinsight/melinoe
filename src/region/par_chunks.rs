@@ -124,8 +124,9 @@ impl<'a, 'brand, T> ParChunks<'a, 'brand, T> {
     }
 
     /// The `[start, end)` cell range of partition `index`, saturating at the
-    /// region length. Not exposed publicly; used internally and in tests via the
-    /// crate to check the partition property without materializing a shard.
+    /// region length. Not exposed publicly; used in tests to check the
+    /// partition property without materializing a shard.
+    #[cfg(test)]
     #[inline]
     pub(crate) const fn range(&self, index: usize) -> (usize, usize) {
         super::partition_range(self.len, self.chunk, index)
@@ -161,19 +162,51 @@ impl<'a, 'brand, T> ParChunks<'a, 'brand, T> {
     #[inline]
     #[must_use]
     pub unsafe fn get_unchecked_chunk(&self, index: usize) -> WriterShard<'a, 'brand, T> {
-        let (start, end) = self.range(index);
+        // SAFETY: identical precondition and postcondition as
+        // `get_unchecked_chunk_with_start`.
+        unsafe { self.get_unchecked_chunk_with_start(index) }.1
+    }
+
+    /// Return `(start, shard)` for partition `index < self.len()`, computing the
+    /// range without saturating overflow checks.
+    ///
+    /// Because `index < partition_count(self.len, self.chunk)` guarantees
+    /// `index <= (self.len - 1) / self.chunk`, `index * self.chunk < self.len`
+    /// holds without overflow even for ZST-scale lengths.
+    ///
+    /// # Safety
+    ///
+    /// Same contract as [`get_unchecked_chunk`](Self::get_unchecked_chunk).
+    #[inline]
+    #[must_use]
+    pub(crate) unsafe fn get_unchecked_chunk_with_start(
+        &self,
+        index: usize,
+    ) -> (usize, WriterShard<'a, 'brand, T>) {
+        debug_assert!(
+            index < self.len(),
+            "partition index {index} out of bounds for {} partitions",
+            self.len()
+        );
+        let start = index * self.chunk;
+        let remaining = self.len - start;
+        let len = if self.chunk < remaining {
+            self.chunk
+        } else {
+            remaining
+        };
         // SAFETY: by the documented contract `index < self.len()`, so `start =
-        // index * chunk < region_len` and `end = min(start + chunk, region_len)`,
-        // giving an in-bounds, non-empty range `[start, end)` fully within the
-        // `len` cells the `base` pointer is valid for (derived from the original
-        // `&'a mut [MelinoeCell<'brand, T>]`). Distinct in-range indices tile
-        // `0..region_len` into pairwise-disjoint ranges, and the contract forbids
-        // requesting an index more than once while a shard is live, so no two
-        // returned `&mut` slices overlap. The `'a` lifetime is that of the
-        // original exclusive borrow, which `_marker` pins, so the shard cannot
-        // outlive the region.
-        let cells = unsafe { core::slice::from_raw_parts_mut(self.base.add(start), end - start) };
-        WriterShard::new(cells)
+        // index * chunk < region_len` without overflow and `1 <= len <=
+        // region_len - start`, giving an in-bounds, non-empty range
+        // `[start, start + len)` fully within the `len` cells the `base` pointer
+        // is valid for (derived from the original `&'a mut [MelinoeCell<'brand,
+        // T>]`). Distinct in-range indices tile `0..region_len` into
+        // pairwise-disjoint ranges, and the contract forbids requesting an index
+        // more than once while a shard is live, so no two returned `&mut` slices
+        // overlap. The `'a` lifetime is that of the original exclusive borrow,
+        // which `_marker` pins, so the shard cannot outlive the region.
+        let cells = unsafe { core::slice::from_raw_parts_mut(self.base.add(start), len) };
+        (start, WriterShard::new(cells))
     }
 }
 
@@ -194,11 +227,11 @@ impl<'a, 'brand, T> core::fmt::Debug for ParChunks<'a, 'brand, T> {
 // driver can move the view (and the shards it vends) across threads.
 unsafe impl<'a, 'brand, T: Send> Send for ParChunks<'a, 'brand, T> {}
 
-// SAFETY: sharing `&ParChunks` only permits calling `len`/`range`/
-// `get_unchecked_chunk`; the last vends `&mut` sub-slices, so concurrent shared
-// access is sound exactly when concurrent access to the underlying
-// `&mut [MelinoeCell<'brand, T>]` is, i.e. `T: Send` — identical to
-// `WriterShard`'s `Sync` posture.
+// SAFETY: sharing `&ParChunks` only permits calling `len`/`is_empty`/
+// `get_unchecked_chunk`/`get_unchecked_chunk_with_start`; the last two vend
+// `&mut` sub-slices, so concurrent shared access is sound exactly when
+// concurrent access to the underlying `&mut [MelinoeCell<'brand, T>]` is,
+// i.e. `T: Send` — identical to `WriterShard`'s `Sync` posture.
 unsafe impl<'a, 'brand, T: Send> Sync for ParChunks<'a, 'brand, T> {}
 
 // Cross-check that `ParChunks::len` agrees with the sequential `ShardChunks`
@@ -235,5 +268,34 @@ mod parity {
         assert_eq!(par.range(1), (2, 3));
         assert_eq!(par.range(2), (3, 3));
         assert_eq!(par.range(usize::MAX), (3, 3));
+    }
+
+    #[test]
+    fn par_chunks_range_does_not_overflow_on_zst_scale_lengths() {
+        let chunk = usize::MAX / 2 + 2;
+        let par: ParChunks<'_, '_, ()> = ParChunks {
+            base: core::ptr::NonNull::dangling().as_ptr(),
+            len: usize::MAX,
+            chunk,
+            _marker: PhantomData,
+        };
+        assert_eq!(par.len(), 2);
+        assert_eq!(par.range(0), (0, chunk));
+        assert_eq!(par.range(1), (chunk, usize::MAX));
+        assert_eq!(par.range(2), (usize::MAX, usize::MAX));
+
+        // Verify `get_unchecked_chunk_with_start` matches `range` at ZST scale
+        // without overflowing `index * self.chunk`.
+        {
+            // SAFETY: `()` is zero-sized, the pointer is aligned and non-null,
+            // and index `0` is requested once inside this scope.
+            let (s0, c0) = unsafe { par.get_unchecked_chunk_with_start(0) };
+            assert_eq!((s0, s0 + c0.len()), (0, chunk));
+        }
+        {
+            // SAFETY: index `1` is in range and no prior shard is live.
+            let (s1, c1) = unsafe { par.get_unchecked_chunk_with_start(1) };
+            assert_eq!((s1, s1 + c1.len()), (chunk, usize::MAX));
+        }
     }
 }

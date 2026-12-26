@@ -41,10 +41,33 @@ impl<'brand, T> BrandedVecDeque<'brand, T> {
         self.cells.reserve(additional);
     }
 
+    /// Reserve the minimum capacity for at least `additional` more values.
+    #[inline]
+    pub fn reserve_exact(&mut self, additional: usize) {
+        self.cells.reserve_exact(additional);
+    }
+
+    /// Shrink capacity down to at least `min_capacity`.
+    #[inline]
+    pub fn shrink_to(&mut self, min_capacity: usize) {
+        self.cells.shrink_to(min_capacity);
+    }
+
     /// Shrink capacity as close to length as the allocator permits.
     #[inline]
     pub fn shrink_to_fit(&mut self) {
         self.cells.shrink_to_fit();
+    }
+
+    /// Rearrange the internal ring buffer so all elements are contiguous in
+    /// memory, returning a mutable slice over the whole queue.
+    ///
+    /// Calling this once before repeated reads or partitions lets
+    /// [`borrow_cow`](Self::borrow_cow) and the partition drivers stay on their
+    /// zero-allocation contiguous fast paths.
+    #[inline]
+    pub fn make_contiguous(&mut self) -> &mut [T] {
+        crate::region::WriterShard::new(self.cells.make_contiguous()).into_mut_slice()
     }
 
     /// Shorten the queue to `len`, dropping trailing values.
@@ -96,6 +119,16 @@ impl<'brand, T> BrandedVecDeque<'brand, T> {
         F: FnMut(&mut T) -> bool,
     {
         self.cells.retain_mut(|cell| f(cell.get_mut()));
+    }
+
+    /// Consume the branded queue and return the owned values as a `Vec<T>`.
+    #[inline]
+    #[must_use]
+    pub fn into_vec(self) -> alloc::vec::Vec<T> {
+        crate::collections::BrandedVec {
+            cells: alloc::vec::Vec::from(self.cells),
+        }
+        .into_vec()
     }
 
     /// Consume the branded queue and return the owned values.

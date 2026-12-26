@@ -83,4 +83,17 @@ const _: () = {
         assert!(size_of::<Retained>() == 0);
         assert!(align_of::<Retained>() == 1);
     }
+
+    #[cfg(feature = "std")]
+    {
+        use crate::sync::{AvailableParallelism, Executor, FixedChunk, FixedParts};
+
+        assert!(size_of::<FixedParts<4>>() == 0);
+        assert!(align_of::<FixedParts<4>>() == 1);
+        assert!(size_of::<FixedChunk<64>>() == 0);
+        assert!(align_of::<FixedChunk<64>>() == 1);
+        assert!(size_of::<AvailableParallelism>() == 0);
+        assert!(align_of::<AvailableParallelism>() == 1);
+        assert!(size_of::<Executor>() == size_of::<usize>());
+    }
 };

@@ -1,7 +1,7 @@
 //! Value-semantic integration tests for the Melinoe branding model.
 
 use melinoe::sync::{sync_region_scope, thread_local_scope};
-use melinoe::{brand_scope, MelinoeCell};
+use melinoe::{brand_scope, MelinoeCell, MelinoeRef};
 
 #[test]
 fn exclusive_write_then_shared_reads_observe_value() {
@@ -107,5 +107,46 @@ fn guards_deref_and_unwrap() {
         }
         let r = cell.borrow(&token);
         assert_eq!(*r.into_ref(), 20);
+    });
+}
+
+#[test]
+fn cell_as_ptr_take_and_swap() {
+    brand_scope(|mut token| {
+        let a = MelinoeCell::new(String::from("alpha"));
+        let b = MelinoeCell::new(String::from("beta"));
+
+        assert_eq!(a.as_ptr().cast_const(), &raw const *a.borrow(&token));
+
+        a.swap(&b, &mut token);
+        assert_eq!(a.borrow(&token).as_str(), "beta");
+        assert_eq!(b.borrow(&token).as_str(), "alpha");
+
+        // Self-swap is a safe no-op.
+        a.swap(&a, &mut token);
+        assert_eq!(a.borrow(&token).as_str(), "beta");
+
+        let taken = a.take(&mut token);
+        assert_eq!(taken, "beta");
+        assert!(a.borrow(&token).is_empty());
+    });
+}
+
+#[test]
+fn guards_implement_as_ref_as_mut_display_and_ref_clone() {
+    brand_scope(|mut token| {
+        let cell = MelinoeCell::new(String::from("hello"));
+        {
+            let mut m = cell.borrow_mut(&mut token);
+            assert_eq!(m.as_ref(), "hello");
+            m.as_mut().push_str(" world");
+            assert_eq!(format!("{m}"), "hello world");
+        }
+        let r = cell.borrow(&token);
+        let r_dup = MelinoeRef::clone(&r);
+        let owned: String = r.clone();
+        assert_eq!(r_dup.as_ref(), "hello world");
+        assert_eq!(owned, "hello world");
+        assert_eq!(format!("{r}"), "hello world");
     });
 }

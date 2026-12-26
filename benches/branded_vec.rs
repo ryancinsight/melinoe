@@ -6,7 +6,9 @@
 // denied by crate lint configuration.
 #![allow(missing_docs)]
 
-use criterion::{black_box, criterion_group, criterion_main, BatchSize, Criterion};
+#[cfg(feature = "std")]
+use criterion::BatchSize;
+use criterion::{black_box, criterion_group, criterion_main, Criterion};
 use melinoe::brand_scope;
 use melinoe::collections::BrandedVec;
 #[cfg(feature = "std")]

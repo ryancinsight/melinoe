@@ -93,6 +93,16 @@ fn melinoe_cow_borrow_sum(
 
 #[no_mangle]
 #[inline(never)]
+fn branded_atomic_slice_exclusive_fill(
+    cells: &[BrandedAtomic<'static, AtomicU64>],
+    tok: &mut ExclusiveToken<'static>,
+    v: u64,
+) {
+    BrandedAtomic::as_mut_value_slice(cells, tok).fill(v);
+}
+
+#[no_mangle]
+#[inline(never)]
 fn branded_atomic_plain_store(
     a: &BrandedAtomic<'static, AtomicU64>,
     tok: &mut ExclusiveToken<'static>,
@@ -119,6 +129,17 @@ fn branded_atomic_fetch_add_relaxed(
     v: u64,
 ) -> u64 {
     a.fetch_add_with(v, tok, Relaxed)
+}
+
+#[no_mangle]
+#[inline(never)]
+fn branded_atomic_cas_weak_relaxed(
+    a: &BrandedAtomic<'static, AtomicU64>,
+    tok: SharedReadToken<'static, 'static>,
+    current: u64,
+    new: u64,
+) -> Result<u64, u64> {
+    a.compare_exchange_weak_with(current, new, tok, Relaxed)
 }
 
 #[no_mangle]

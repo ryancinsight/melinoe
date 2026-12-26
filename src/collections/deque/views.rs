@@ -69,6 +69,18 @@ impl<'brand, T> BrandedVecDeque<'brand, T> {
         }
     }
 
+    /// View the queue as a pair of mutable slices through unique ownership — no
+    /// permit required.
+    #[inline]
+    #[must_use]
+    pub fn get_mut_slices(&mut self) -> (&mut [T], &mut [T]) {
+        let (s1, s2) = self.cells.as_mut_slices();
+        (
+            crate::region::WriterShard::new(s1).into_mut_slice(),
+            crate::region::WriterShard::new(s2).into_mut_slice(),
+        )
+    }
+
     /// Return a `Cow` view over the queue, borrowing zero-copy if contiguous,
     /// or cloning into an owned vector if it wraps around.
     #[inline]
@@ -129,8 +141,14 @@ impl<'brand, T> BrandedVecDeque<'brand, T> {
         P: ReadPermit<'brand> + 'a,
     {
         let (s1, s2) = self.as_slices(permit);
-        let mut cloned = Self::with_capacity(self.len());
-        cloned.extend(s1.iter().cloned().chain(s2.iter().cloned()));
-        cloned
+        let values = if s2.is_empty() {
+            s1.to_vec()
+        } else {
+            let mut values = alloc::vec::Vec::with_capacity(s1.len() + s2.len());
+            values.extend_from_slice(s1);
+            values.extend_from_slice(s2);
+            values
+        };
+        Self::from(values)
     }
 }
