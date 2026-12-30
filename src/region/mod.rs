@@ -54,4 +54,6 @@ mod tiling;
 pub use chunks::ShardChunks;
 pub use par_chunks::ParChunks;
 pub use shard::WriterShard;
-pub(crate) use tiling::{partition_count, partition_range};
+pub(crate) use tiling::partition_count;
+#[cfg(test)]
+pub(crate) use tiling::partition_range;

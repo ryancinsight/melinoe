@@ -179,7 +179,7 @@ impl<'a, 'brand, T> ParChunks<'a, 'brand, T> {
     /// Same contract as [`get_unchecked_chunk`](Self::get_unchecked_chunk).
     #[inline]
     #[must_use]
-    pub(crate) unsafe fn get_unchecked_chunk_with_start(
+    pub unsafe fn get_unchecked_chunk_with_start(
         &self,
         index: usize,
     ) -> (usize, WriterShard<'a, 'brand, T>) {

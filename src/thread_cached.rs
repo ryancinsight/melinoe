@@ -33,7 +33,7 @@
 /// ## Const-initialized form (`mod $name: $ty = $init;`)
 ///
 /// Expands to a module named `$name` containing thread-local `Cell<T>` storage
-/// initialized to the const expression `$init` and six functions:
+/// initialized to the const expression `$init` and seven functions:
 ///
 /// - `get() -> T` — reads the calling thread's current value.
 /// - `set(value: T)` — overwrites the calling thread's value.
@@ -43,6 +43,8 @@
 ///   value in place and returns the previous one.
 /// - `update_and_get(f: impl FnOnce(T) -> T) -> T` — transforms the calling
 ///   thread's value in place and returns the updated one.
+/// - `with_cell(f: impl FnOnce(&Cell<T>) -> R) -> R` — visits the calling
+///   thread's [`Cell`](::core::cell::Cell) directly inside a single TLS lookup.
 /// - `reset()` — resets the calling thread's value back to `$init`.
 ///
 /// `T` must be `Copy`.
@@ -85,6 +87,12 @@
 /// assert_eq!(round_robin_ticket::update(|n| n.wrapping_add(1)), 0);
 /// assert_eq!(round_robin_ticket::replace(5), 1);
 /// assert_eq!(round_robin_ticket::get(), 5);
+/// round_robin_ticket::with_cell(|cell| {
+///     if cell.get() < 10 {
+///         cell.set(10);
+///     }
+/// });
+/// assert_eq!(round_robin_ticket::get(), 10);
 /// round_robin_ticket::reset();
 /// assert_eq!(round_robin_ticket::get(), 0);
 /// ```
@@ -275,6 +283,18 @@ macro_rules! thread_cached {
                     cell.set(next);
                     next
                 })
+            }
+
+            /// Visits the calling thread's [`Cell`](::core::cell::Cell) directly
+            /// inside a single TLS lookup.
+            #[inline(always)]
+            pub fn with_cell<R>(f: impl FnOnce(&::core::cell::Cell<$ty>) -> R) -> R {
+                #[cfg(nightly_tls_active)]
+                {
+                    f(&VALUE)
+                }
+                #[cfg(not(nightly_tls_active))]
+                VALUE.with(f)
             }
 
             /// Resets the calling thread's value back to its initial value.

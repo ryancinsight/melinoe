@@ -1,6 +1,6 @@
 //! Indexed partitioning of the two physical slices in a deque.
 
-use crate::region::{partition_count, partition_range};
+use crate::region::partition_count;
 use crate::sync::{
     drive, drive_for_each, drive_for_each_on, drive_on, ParallelExecutor, PartitionPolicy,
 };
@@ -20,6 +20,7 @@ pub(super) struct DequeShard {
     pub(super) len: usize,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct DequeShardPlan {
     total_len: usize,
     front_len: usize,
@@ -61,7 +62,8 @@ impl DequeShardPlan {
         debug_assert!(index < self.shard_count);
         let is_back = index >= self.front_count;
         let logical = index - usize::from(is_back && self.split);
-        let (start, end) = partition_range(self.total_len, self.chunk_len, logical);
+        let start = logical * self.chunk_len;
+        let end = start + self.chunk_len.min(self.total_len - start);
         if is_back {
             let start = start.max(self.front_len);
             DequeShard {

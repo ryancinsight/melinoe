@@ -117,3 +117,40 @@ fn const_initialized_is_isolated_per_thread() {
     assert_eq!(other, (5, 5, 15));
     assert_eq!(initialized_value::get(), 100);
 }
+
+#[test]
+fn const_initialized_with_cell_supports_conditional_updates_and_isolation() {
+    initialized_value::set(10);
+
+    let unchanged = initialized_value::with_cell(|cell| {
+        let current = cell.get();
+        if current > 20 {
+            cell.set(current + 1);
+            true
+        } else {
+            false
+        }
+    });
+    assert!(!unchanged);
+    assert_eq!(initialized_value::get(), 10);
+
+    let updated = initialized_value::with_cell(|cell| {
+        let current = cell.get();
+        cell.set(current * 3);
+        cell.get()
+    });
+    assert_eq!(updated, 30);
+    assert_eq!(initialized_value::get(), 30);
+
+    let other = std::thread::spawn(|| {
+        initialized_value::with_cell(|cell| {
+            let start = cell.get();
+            cell.set(start + 7);
+            (start, cell.get())
+        })
+    })
+    .join()
+    .expect("invariant: spawned test thread completes");
+    assert_eq!(other, (5, 12));
+    assert_eq!(initialized_value::get(), 30);
+}
