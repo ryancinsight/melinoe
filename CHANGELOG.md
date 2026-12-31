@@ -4,17 +4,23 @@ All notable changes to `melinoe` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/) and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
-## [0.11.0] - Unreleased
+## [0.11.0] — 2026-12-27
 
 ### Breaking
 
 - [major] Replace `WriterShard::as_cells(&self)` with `WriterShard::as_cells_mut(&mut self)` so token-mediated writes cannot alias permit-free `&T` views from the shard (`#114`).
 
-## [Unreleased]
+### Added
+
+- [minor] Add const-initialized form (`mod $name: $ty = $init;`) to `thread_cached!` with `get`, `set`, `replace`, `update`, `update_and_get`, `with_cell`, and `reset`, plus cold-path outlining for lazy initialization.
+- [minor] Add sealed ZST `PartitionPolicy` (`FixedParts`, `FixedChunk`, `AvailableParallelism`), cached `available_parallelism()`, static-executor `partition_*_on<E>` drivers, and zero-result `for_each` drivers across `sync`, `BrandedVec`, and `BrandedVecDeque`.
+- [minor] Promote `ParChunks::get_unchecked_chunk_with_start` to `pub` for overflow-free `(start, shard)` indexing on valid partition indices.
+- [minor] Add bulk/view helpers on `BrandedVec`, `BrandedVecDeque`, `BrandedAtomic`, `MelinoeCell`, and `MelinoeRef`/`MelinoeMut`, plus `FusedIterator`/`DoubleEndedIterator`/`fold`/`rfold` on shard and drain iterators.
 
 ### Changed
 
 - [patch] Derive branded deque shards on demand. Reuse the slice driver for contiguous queues and remove per-shard descriptor storage from wrapped queues. Preserve shard order and logical offsets.
+- [patch] Use stack-inline completion flags (`INLINE_FLAG_CAP = 64`) for `Drop` results in `drive_with_exec`, remove dead `out.set_len` prior to `forget`, relax redundant-store guards in `register_parallel_executor`/`clear_parallel_executor`, specialize 2-shard scoped-thread fallback (`drive(2)`/`drive_for_each(2)`), remove the redundant `Option` wrapper from `ShardChunks.rest`, and replace saturating `partition_range` calls in hot worker paths with non-saturating math.
 
 ### Fixed
 

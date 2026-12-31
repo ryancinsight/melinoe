@@ -35,6 +35,7 @@ impl<'a, 'brand, T> DequeMutSlices<'a, 'brand, T> {
         }
     }
 
+    #[inline]
     unsafe fn with_shard_mut<R>(
         &self,
         shard: DequeShard,

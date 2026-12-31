@@ -172,6 +172,38 @@ fn par_chunks_is_send_sync() {
 }
 
 #[test]
+fn par_chunks_get_unchecked_chunk_with_start_matches_ragged_and_single_regions() {
+    brand_scope(|_token| {
+        // Ragged multi-partition region: 10 elements in chunks of 3 -> (0,3), (3,3), (6,3), (9,1).
+        let mut cells: Vec<MelinoeCell<'_, usize>> = (0..10).map(MelinoeCell::new).collect();
+        let par = WriterShard::new(&mut cells).par_chunks(3);
+        assert_eq!(par.len(), 4);
+        let expected: [(usize, &[usize]); 4] =
+            [(0, &[0, 1, 2]), (3, &[3, 4, 5]), (6, &[6, 7, 8]), (9, &[9])];
+        for (idx, (exp_start, exp_vals)) in expected.into_iter().enumerate() {
+            // SAFETY: each index in `0..par.len()` is requested once and the
+            // returned shard is dropped before the next iteration.
+            let (start, shard) = unsafe { par.get_unchecked_chunk_with_start(idx) };
+            assert_eq!(start, exp_start);
+            assert_eq!(shard.as_slice(), exp_vals);
+        }
+
+        // Single-partition region: chunk >= len.
+        let mut single: [MelinoeCell<'_, usize>; 3] = [
+            MelinoeCell::new(10),
+            MelinoeCell::new(20),
+            MelinoeCell::new(30),
+        ];
+        let par_single = WriterShard::new(&mut single).par_chunks(8);
+        assert_eq!(par_single.len(), 1);
+        // SAFETY: index 0 is the sole partition and requested once.
+        let (start, shard) = unsafe { par_single.get_unchecked_chunk_with_start(0) };
+        assert_eq!(start, 0);
+        assert_eq!(shard.as_slice(), &[10, 20, 30]);
+    });
+}
+
+#[test]
 fn shard_chunks_supports_double_ended_and_fused_iteration() {
     use core::iter::FusedIterator;
 

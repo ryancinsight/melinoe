@@ -32,6 +32,13 @@ fn take_panic_payload(mutex: PanicPayloadMutex) -> PanicPayload {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Stack-inline completion-flag capacity for `Drop` results.
+///
+/// Up to 64 chunks fit in a single 64-byte cache line on the stack with plain
+/// disjoint `bool` stores — avoiding both the heap allocation of `Vec<bool>`
+/// and the atomic RMW overhead of a shared bitmask word.
+const INLINE_FLAG_CAP: usize = 64;
+
 /// Guards the raw `MaybeUninit` out-buffer while the registered executor runs.
 ///
 /// If a task panics and unwinds *through* the executor call (rather than being
@@ -40,13 +47,6 @@ fn take_panic_payload(mutex: PanicPayloadMutex) -> PanicPayload {
 /// backing allocation, so no leak or double-drop occurs. On the normal path the
 /// driver sets `active = false` after the executor returns and takes ownership of
 /// the buffer itself.
-/// Stack-inline completion-flag capacity for `Drop` results.
-///
-/// Up to 64 chunks fit in a single 64-byte cache line on the stack with plain
-/// disjoint `bool` stores — avoiding both the heap allocation of `Vec<bool>`
-/// and the atomic RMW overhead of a shared bitmask word.
-const INLINE_FLAG_CAP: usize = 64;
-
 struct ExecutorDropGuard<R> {
     out_ptr: *mut core::mem::MaybeUninit<R>,
     capacity: usize,

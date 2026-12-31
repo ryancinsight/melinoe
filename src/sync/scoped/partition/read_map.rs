@@ -10,7 +10,7 @@ use std::vec::Vec;
 use super::driver_core::{drive, drive_for_each, drive_for_each_on, drive_on};
 use super::executor::ParallelExecutor;
 use super::plan::{AvailableParallelism, PartitionPlan, PartitionPolicy};
-use crate::region::{partition_count, partition_range};
+use crate::region::partition_count;
 
 /// Split `slice` into `parts` disjoint shared shards and run `f` on each concurrently,
 /// returning the per-shard results in partition order.
@@ -46,8 +46,8 @@ where
     let num_chunks = partition_count(slice_len, chunk_size);
 
     drive(num_chunks, |index| {
-        let (start, end) = partition_range(slice_len, chunk_size, index);
-        let len = end - start;
+        let start = index * chunk_size;
+        let len = chunk_size.min(slice_len - start);
         // `drive` runs each `index` in `0..num_chunks` at most once, and
         // `num_chunks = 1 + (slice_len - 1) / chunk_size`, so
         // `start < slice_len` (without overflow) and `1 <= len <= slice_len -

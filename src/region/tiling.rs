@@ -26,6 +26,7 @@ pub(crate) const fn partition_count(len: usize, chunk: usize) -> usize {
 /// or past [`partition_count`] yield the empty range `(len, len)`. Saturation
 /// before clamping is necessary for zero-sized elements: their slices may have
 /// lengths near `usize::MAX` without allocating storage.
+#[cfg(test)]
 #[inline]
 pub(crate) const fn partition_range(len: usize, chunk: usize, index: usize) -> (usize, usize) {
     let start = index.saturating_mul(chunk);
